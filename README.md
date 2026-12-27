@@ -10,12 +10,14 @@ The radar turns with your phone: up is the way you're facing, so the dots line u
 - ⓘ says how sure the compass is, or what it's going by instead. Tapping the compass button always gives north up.
 
 ## Streets
-Behind the radar, faint bands show the streets the vehicles are on, each with its name, so you can tell which dot is on Queen and which is on King.
-- **Only those streets**: one that a vehicle shown is on right now (for a train, the street above it), so never more than five. A car on diversion brings up the street it's really on. A replacement bus doesn't count.
-- **On the radar's own scale.** Streets go through the same rule as the rings and dots, so a dot sits on its street and the rings stay exact. That's why a straight street bends round the PING button, which stands for the single spot you're on; there, where a few metres of GPS decide which side of you a street is, the band fades out.
+Dotted lines show the streets the vehicles are on, each with its name, so you can tell which dot is on Queen and which is on King.
+- **The vehicles' streets first**: one that a vehicle shown is on right now (for a train, the street above it), so never more than five. A car on diversion brings up the street it's really on. A replacement bus doesn't count.
+- **Then a few to find your way by**, fainter (every second spot): the main streets nearest you that cross a good part of the view, two each way, or three the same way if nothing crosses nearby (one each way when a card is open and the radar is short). None that would crowd another. Each ping picks them afresh; in between they stay put as you walk.
+- **Drawn the way a 1950s set would have to.** Those had one beam, and a map went through the same tube as the echoes ([video map generators](https://collection.sciencemuseumgroup.org.uk/objects/co36193/solartron-video-map-generator-for-air-traffic-control-ppi-radar-displays-c-1960) mixed one into the picture). So streets are the rings' green, in the beam's own spot repeated at an even pace; the rings are solid, which is what tells them apart. The spot is the same size at any scale, so a wide view gets no heavier. Names are capitals drawn in single strokes, always level (`LETTERS` in `web/index.html`).
+- **Painted by the line.** After a ping, each stretch flares as the radar line passes it and settles over a second, as phosphor does; the last ping's streets stay until the line reaches them. They're part of the page (10 KB on the wire), so there's nothing to wait for, and a redraw changes nothing you can see.
+- **On the radar's own scale.** Streets go through the same rule as the rings and dots, so a dot sits on its street and the rings stay exact. That's why a straight street bends round the PING button, which stands for the single spot you're on; there, where a few metres of GPS decide which side of you a street is, it stops.
 - **Which street.** A streetcar's is the one within 25 m of it that it's pointing along. Of 126 streetcars checked live, 110 were, most of them within 5 m; the other 16 were all in loops at stations or the ends of lines, and those get no street. A train's is within 130 m, or none: Line 2 mostly runs beside Bloor and Danforth, not under them.
-- **Out of the way.** Names take whatever room is left after dots, labels and rings, and go without if there's none. In a wide view the bands get thinner.
-- **Nothing to wait for.** The streets are part of the page (5 KB on the wire). After a ping each one fades in over about a second as the radar line reaches its vehicle, and a redraw leaves it where it is.
+- **Out of the way.** A street breaks for each vehicle. Names take whatever room is left after dots, labels and rings, and go without if there's none.
 
 Contains information licensed under the [Open Government Licence – Toronto](https://open.toronto.ca/open-data-license/) (the City's [Toronto Centreline](https://open.toronto.ca/dataset/toronto-centreline-tcl/)).
 
@@ -103,7 +105,7 @@ Leave it open (or open it) while riding. Once you've moved at vehicle speed (16 
 - **Check it.** ⓘ shows the exact coordinates the radar is centred on, their accuracy and source, with a link to open that spot in Maps. An accuracy of several km means Precise Location is off for Safari Websites (or for the app).
 
 ## What a ping waits for
-The time is all network: drawing the radar takes about a millisecond. So a ping asks for as much as it can before it knows where you are, and never asks twice.
+The time is all network: drawing the radar takes a couple of milliseconds. So a ping asks for as much as it can before it knows where you are, and never asks twice.
 - **Streetcar positions** don't depend on where you are, so every route is requested the moment you ping, while location settles. The route numbers are built in (`ROUTES` in `web/index.html`) so this doesn't wait for TTC's route list; the list is still fetched (kept for a day) to pick up new routes, and a test fails when the two differ.
 - **Head start.** While waiting for GPS, a fix already good to ±150 m is used to fetch trains, route layouts and arrival times for that spot. GPS usually lands on the same stops and stations, so those answers are reused and the radar appears as GPS locks. Nothing from the rough spot is ever drawn.
 - **Arrival times come after the picture.** The radar is drawn as soon as positions and route layouts are in; TTC's stop predictions fill in when they answer (about half a second later). A car the predictions put at your stop can turn from hollow to solid at that point.
@@ -143,7 +145,7 @@ A position passed in this way comes with no accuracy, so the page uses the phone
 Test any location: `?lat=43.6455&lon=-79.3953&fixed`.
 
 ## Updating streets
-`web/streets.js` has the 46 streets with streetcar tracks (diversion tracks too) or a subway or LRT line along them. When track is added, put the street in the table at the top of `tools/build_streets.py`, download "Centreline - Version 2 - 4326.csv" from the City's [Toronto Centreline](https://open.toronto.ca/dataset/toronto-centreline-tcl/) and run (needs `pip install shapely`):
+`web/streets.js` has the 46 streets with streetcar tracks (diversion tracks too) or a subway or LRT line along them, and 58 other main streets to find your way by. When track is added, put the street in the table at the top of `tools/build_streets.py`, download "Centreline - Version 2 - 4326.csv" from the City's [Toronto Centreline](https://open.toronto.ca/dataset/toronto-centreline-tcl/) and run (needs `pip install shapely`):
 ```
 python3 tools/build_streets.py centreline.csv
 ```

@@ -83,7 +83,7 @@ async function phone(browser, { ios = false, native = false, taptic = native, de
   if (now) await page.clock.setFixedTime(new Date(now));
   await page.addInitScript(({ ios, native, taptic, fixes }) => {
     window.__t = { geo: 0, perm: 0, haptics: [] };
-    if (taptic) window.webkit = { messageHandlers: { haptic: { postMessage: m => window.__t.haptics.push({ ...m, at: document.timeline.currentTime }) } } };
+    if (taptic) window.webkit = { messageHandlers: { haptic: { postMessage: m => window.__t.haptics.push({ ...m, at: performance.now() }) } } };
     const g = navigator.geolocation;
     if (g) g.getCurrentPosition = () => { window.__t.geo++; }; // a call here = a browser location prompt
     if (g) g.watchPosition = ok => {

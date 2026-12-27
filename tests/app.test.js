@@ -560,97 +560,130 @@ test("ping: each dot appears as the radar line reaches it; the last ping's dots 
   // ping again: what was on screen stays until the line passes over it
   await tapEl(t.page, "#ping");
   await t.page.waitForSelector("#ghosts > g", { state: "attached" });
-  const old = await sweepMiss(t.page, "#ghosts > g");
+  const old = await sweepMiss(t.page, "#ghosts > .gh");
   assert.ok(old.length >= 3 && old.every(d => d < 2), `old dots fade ${old.map(Math.round)}° from the line`);
   await t.page.waitForFunction(() => !document.querySelector("#ghosts"), null, { timeout: 4000 });
   await done(t);
 });
 
 // ---- streets ----
-// every street drawn, with how far (px) each dot it's there for is from its line (off) and how far it really is from that street, on the radar's scale (may); its name's middle line as points on the screen
-const streetsRead = page => page.evaluate(() => {
-  const text = [...document.querySelectorAll("#stnames text")].filter(t => t.style.display !== "none" && !t.getAnimations().some(a => a.effect.getTiming().fill === "forwards"));
-  const lines = new Map([...drawn].map(([name, o]) => { const m = o.line.getScreenCTM(), L = o.line.getTotalLength(), out = []; for (let s = 0; s <= L; s += 1.5) { const q = o.line.getPointAtLength(s).matrixTransform(m); out.push([q.x, q.y]); } return [name, out]; }));
-  const dots = view.items.filter(i => i.v.kind !== "bus" && last.top.includes(i.v)).map(i => { const r = i.el.querySelector("circle").getBoundingClientRect(); 
-    let m = 1e9; for (const l of i.v.street ? i.v.street.lines : []) for (let k = 1; k < l.length; k++) for (let f = 0; f <= 1; f += 0.01) m = Math.min(m, meters(i.v, { lat: lerp(l[k - 1].lat, l[k].lat, f), lon: lerp(l[k - 1].lon, l[k].lon, f) }));
-    return { street: i.v.street && i.v.street.name, kind: i.v.kind, may: m * Math.hypot(i.x0, i.y0) / i.v.d + 1.5, moved: !!(i.rim || i.edge), x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
-  for (const d of dots) if (d.street) d.off = Math.min(...lines.get(d.street).map(p => Math.hypot(p[0] - d.x, p[1] - d.y)));
-  const names = text.map(t => { const b = t.getBBox(), m = t.getScreenCTM(), row = []; for (let k = 0; k <= 12; k++) { const q = new DOMPoint(b.x + b.width * k / 12, b.y + b.height / 2).matrixTransform(m); row.push([q.x, q.y]); }
-    return { name: t.textContent, row, tilt: Math.atan2(m.b, m.a) / rad, off: Math.min(...lines.get(t.textContent).map(p => Math.hypot(p[0] - row[6][0], p[1] - row[6][1]))) }; });
-  const box = (el, what) => { const r = el.getBoundingClientRect(); return { what, x0: r.left, x1: r.right, y0: r.top, y1: r.bottom }; };
-  const taken = [...view.items.map(i => { const r = i.el.querySelector("circle").getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2; return { what: "dot " + labelOf(i.v), x0: x - 9, x1: x + 9, y0: y - 9, y1: y + 9 }; }),
-    ...[...document.querySelectorAll(".bliplbl,.ringlbl,#hint,#status,#ping,#toBtn,#compassBtn,#infoBtn,#sheet:not([hidden])")].filter(e => getComputedStyle(e).display !== "none" && e.textContent.trim() + e.id).map(e => box(e, e.id || e.textContent))];
-  const G = view.G, long = [...lines].filter(([, l]) => 1.5 * l.filter(([x, y]) => x > 10 && x < innerWidth - 10 && y > 58 && y < G.cy + G.hBot && Math.hypot(x - innerWidth / 2, y - G.cy) > 80).length > 200).map(([n]) => n); // the ones with a good stretch in view
-  return { drawn: [...drawn.keys()].sort(), long, dots, names, taken, w: innerWidth, h: innerHeight, wide: Math.max(0, ...[...drawn.values()].map(o => +o.line.getAttribute("stroke-width"))) };
+// the names, as the box round their letters on the screen; what they have to keep clear of; which have a good stretch of street in view
+const namesRead = page => page.evaluate(() => {
+  const box = (el, what) => { const r = el.getBoundingClientRect(); return { what, x0: r.left, x1: r.right, y0: r.top, y1: r.bottom }; }, { G } = view, ox = innerWidth / 2, oy = G.cy;
+  const names = view.names.map(nm => {
+    const line = nm.spots.map(q => turned(q.x, q.y)).map(([x, y]) => [x + ox, y + oy]), seen = line.filter(([x, y]) => x > 10 && x < innerWidth - 10 && y > 58 && y < oy + G.hBot && Math.hypot(x - ox, y - oy) > 80).length * 16.5;
+    if (nm.el.style.display === "none") return { name: nm.name, seen };
+    const p = nm.el.querySelector("path:not(.cut)"), b = p.getBBox(), m = p.getScreenCTM(), a = new DOMPoint(b.x, b.y).matrixTransform(m), c = new DOMPoint(b.x + b.width, b.y + b.height).matrixTransform(m);
+    return { name: nm.name, seen, x0: a.x, y0: a.y, x1: c.x, y1: c.y, tilt: Math.atan2(m.b, m.a), off: Math.min(...line.map(([x, y]) => Math.hypot(Math.max(a.x - x, x - c.x, 0), Math.max(a.y - y, y - c.y, 0)))) };
+  });
+  const taken = [...view.items.map(i => { const r = i.el.querySelector("circle").getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2; return { what: "dot " + labelOf(i.v), x0: x - 10, x1: x + 10, y0: y - 10, y1: y + 10 }; }),
+    ...[...document.querySelectorAll(".bliplbl,.dir,.selring,.ringlbl,#north,#hint,#status,#ping,#toBtn,#compassBtn,#infoBtn,#sheet:not([hidden])")].filter(e => getComputedStyle(e).display !== "none" && e.textContent.trim() + e.id + e.getAttribute("class")).map(e => box(e, e.id || e.textContent || e.getAttribute("class")))];
+  return { names, taken, w: innerWidth, h: innerHeight };
 });
-function namesClear(r, what) { // a name's letters are 11 px tall: its middle line has to miss everything by 3 px or more, and other names by 8
-  for (const n of r.names) {
-    const hit = r.taken.find(b => n.row.some(([x, y]) => x > b.x0 - 3 && x < b.x1 + 3 && y > b.y0 - 3 && y < b.y1 + 3));
-    assert.ok(!hit, `${what}: "${n.name}" is over ${hit && hit.what}`);
-    assert.ok(n.row.every(([x, y]) => x > 3 && x < r.w - 3 && y > 40 && y < r.h - 20), `${what}: "${n.name}" runs off the screen`);
-    assert.ok(Math.abs(n.tilt) <= 101, `${what}: "${n.name}" is upside down (${n.tilt.toFixed(0)}°)`);
-    assert.ok(n.off < 26, `${what}: "${n.name}" is ${n.off.toFixed(0)} px from its street`);
-    for (const m of r.names) if (m !== n) assert.ok(n.row.every(a => m.row.every(b => Math.hypot(a[0] - b[0], a[1] - b[1]) > 8)), `${what}: "${n.name}" and "${m.name}" overlap`);
+function namesClear(r, what) {
+  const shown = r.names.filter(n => n.x0 != null), over = (a, b, gap = 1) => a.x0 < b.x1 + gap && a.x1 > b.x0 - gap && a.y0 < b.y1 + gap && a.y1 > b.y0 - gap;
+  for (const n of shown) {
+    const hit = r.taken.find(b => over(n, b)); assert.ok(!hit, `${what}: ${n.name} is over ${hit && hit.what}`);
+    assert.ok(n.x0 > 4 && n.x1 < r.w - 4 && n.y0 > 40 && n.y1 < r.h - 20, `${what}: ${n.name} runs off the screen`); assert.equal(n.tilt, 0, `${what}: ${n.name} is level`);
+    assert.ok(n.off < 18, `${what}: ${n.name} is ${n.off.toFixed(0)} px from its street`); for (const m of shown) if (m !== n) assert.ok(!over(n, m, 4), `${what}: ${n.name} and ${m.name} overlap`);
   }
 }
-// at King and Spadina there's a replacement bus on King and a car resting in Charlotte loop, 33 m off it: King isn't drawn for either. The 501 at Yonge is on diversion
-const STREETS_AT = { "king-spadina": ["Queen", "Spadina"], "queen-yonge": ["Adelaide", "King", "Yonge"], "spadina-front": ["Queens Quay", "Spadina"] };
-test("streets: only the ones the vehicles shown are on, each running under its dots, whichever way the phone faces", async () => {
-  await Promise.all(Object.entries(STREETS_AT).map(async ([name, want]) => {
-    const t = await open(name, { ios: true }); await tapEl(t.page, "#compassBtn");
+// the spots drawn against where the streets really are: every street point in view put through the radar's own rule, one by one. main: the vehicles' streets, few: the others
+const spotsRead = page => page.evaluate(() => {
+  const { pos } = last, { sc, G, items } = view, onScreen = (x, y) => Math.abs(x) < G.w / 2 && y > -G.cy && y < G.h - G.cy, near = (p, list) => Math.min(99, ...list.map(q => Math.hypot(p[0] - q[0], p[1] - q[1]))), at = items.map(i => turned(i.x0, i.y0));
+  const read = (few, pace) => {
+    const lines = [], spots = [], els = [...document.querySelectorAll("#rot .street")].filter(e => e.matches(".few") === few), mine = view.names.filter(n => n.few === few);
+    for (const nm of mine) for (const l of streets().find(s => s.name === nm.name).lines) for (let i = 1; i < l.length; i++) { const n = Math.ceil(meters(l[i - 1], l[i])); for (let k = 0; k <= n; k++) { const [x, y] = turned(...project(pos, { lat: lerp(l[i - 1].lat, l[i].lat, k / n), lon: lerp(l[i - 1].lon, l[i].lon, k / n) }, sc)); if (onScreen(x, y)) lines.push([x, y]); } }
+    for (const el of els) { const m = el.getScreenCTM(); for (const [, x, y] of el.getAttribute("d").matchAll(/M([-\d.]+),([-\d.]+)/g)) { const q = new DOMPoint(+x, +y).matrixTransform(m), X = q.x - innerWidth / 2, Y = q.y - G.cy; if (onScreen(X, Y)) spots.push([X, Y]); } }
+    return { names: mine.map(n => n.name).sort(), n: spots.length, even: spots.filter(p => { const d = near(p, spots.filter(q => q !== p)); return d > pace * 0.9 && d < pace * 1.04; }).length / spots.length, // (even: the part of them at the same pace)
+      stray: Math.max(0, ...spots.map(p => near(p, lines))), // farthest a spot is from any of the streets
+      gap: Math.max(0, ...lines.filter(p => Math.hypot(...p) > R0 + 10 + pace && Math.max(Math.abs(p[0]) - G.w / 2, -G.cy - p[1], p[1] - G.h + G.cy) < -pace && near(p, at) > 17 + pace).map(p => near(p, spots))), // farthest a street is from a spot
+      onMarker: at.length ? Math.min(99, ...spots.map(p => near(p, at))) : 99, style: [...new Set(els.map(e => { const c = getComputedStyle(e); return [c.stroke, c.strokeWidth, c.fill, c.strokeOpacity].join(); }))] };
+  };
+  return { main: read(false, 5.5), few: read(true, 11), ring: getComputedStyle(document.querySelector(".ring.zero")).stroke };
+});
+// at King and Spadina there's a replacement bus on King and a car resting in Charlotte loop, 33 m off it: neither makes King one of the vehicles' streets. The 501 at Yonge is on diversion
+const STREETS_AT = { "king-spadina": [["Queen", "Spadina"], ["Adelaide", "Bathurst", "King"], ["Adelaide", "King", "Richmond"]], "queen-yonge": [["Adelaide", "King", "Yonge"], ["Bay", "Church", "Dundas", "Queen"]], "spadina-front": [["Queens Quay", "Spadina"], ["Bathurst", "Front", "King"], ["Front", "King", "Lake Shore"]] }; // (last: before the compass changes the scale, when Bathurst is out of view)
+test("streets: the ones the vehicles shown are on and a few fainter ones, spotted along exactly where they are, in the rings' green, whichever way the phone faces", async () => {
+  await Promise.all(Object.entries(STREETS_AT).map(async ([name, [main, few, first = few]]) => {
+    const t = await open(name, { ios: true }); await tapEl(t.page, "#compassBtn"); await t.page.waitForTimeout(2800);
     for (const h of [null, 40, 155, 290]) {
       if (h != null) await face(t.page, h);
-      const r = await streetsRead(t.page), what = `${name} ${h ?? "north up"}`; assert.deepEqual(r.drawn, want, what);
-      for (const d of r.dots.filter(d => d.street && !d.moved)) assert.ok(d.off <= d.may, `${what}: a dot is ${d.off.toFixed(1)} px off ${d.street}, not ${d.may.toFixed(1)}`);
-      assert.ok(r.dots.filter(d => d.street && d.kind === "sc").some(d => d.off < 4), `${what}: streetcars sit on their street`);
+      const r = await spotsRead(t.page); assert.deepEqual([r.main.names, r.few.names], [main, h == null ? first : few], `${name} ${h}`);
+      for (const [k, pace, faint] of [["main", 5.5, 0.6], ["few", 11, 0.42]]) {
+        const o = r[k], what = `${name} ${h ?? "north up"}, ${k}`; assert.ok(o.n > 30 && o.stray < 2, `${what}: ${o.n} spots, up to ${o.stray.toFixed(1)} px off`); assert.ok(o.gap < pace * 1.1, `${what}: ${o.gap.toFixed(1)} px of street with no spot`);
+        assert.ok(o.even > 0.85, `${what}: ${Math.round(100 * o.even)}% evenly spaced`); assert.ok(o.onMarker > 12, `${what}: a street runs through a marker`); assert.deepEqual(o.style, [`${r.ring},1.7px,none,${faint}`], what);
+      }
     }
-    assert.equal(await t.page.$eval("#streets", el => getComputedStyle(el).pointerEvents), "none"); await done(t);
+    if (name === "spadina-front") assert.equal(await t.page.$eval(".blip .st", el => getComputedStyle(el).stroke), "rgb(255, 179, 71)", "a short turn's ring is amber still"); await done(t);
   }));
 });
-test("street names: along their street, readable from the left, never over a dot, a label or each other, at every heading, on a small phone, over a card", async () => {
+test("the few other streets: main ones near you, both ways where there are, never crowding the rest, the same ones as you move a little; far out, none that don't cross the view", async () => {
+  const t = await open("queen-yonge"), p = t.page, look = (lat, lon, d, afresh = true) => p.evaluate(([lat, lon, d, afresh]) => { // the radar for someone else, somewhere else, with vehicles up to d m away
+    if (afresh) few = []; last.pos = { ...last.pos, lat, lon }; last.top = last.top.map((v, i) => ({ ...v, lat: lat + d * (i + 1) / 5 / 111130, lon, d: d * (i + 1) / 5, street: null })); last.close = []; render(false);
+    return view.names.filter(n => n.few).map(n => { const xs = n.spots.map(q => q.x), ys = n.spots.map(q => q.y); return { name: n.name, across: Math.max(...xs) - Math.min(...xs) > Math.max(...ys) - Math.min(...ys), near: Math.min(...n.spots.map(q => q.r)), side: STREETS.streets.find(s => s[0] === n.name)[1].includes("-"), long: n.spots.filter(q => q.r < 250).length * 16.5 }; });
+  }, [lat, lon, d, afresh]);
+  for (const [lat, lon, d] of [[43.7239, -79.4449, 4000], [43.6591, -79.3781, 500], [43.6525, -79.3795, 500], [43.665, -79.411, 900], [43.6677, -79.3500, 1200], [43.7064, -79.3986, 1500], [43.7615, -79.4110, 3000], [43.7280, -79.4800, 4000], [43.7750, -79.2570, 4000], [43.6205, -79.5132, 2500]]) {
+    const f = await look(lat, lon, d), what = `${lat},${lon}: ${f.map(n => n.name)}`; assert.ok(f.length >= 3 && f.length <= 4, what); assert.ok([true, false].every(w => f.filter(n => n.across === w).length <= 3 && f.some(n => n.across === w)), `${what}: both ways`);
+    assert.ok(f.every(n => !n.side && n.near < 250 && n.long > 140), what);
+    const again = []; for (let k = 1; k <= 4; k++) again.push((await look(lat + k * 6e-5, lon + k * 6e-5, d, false)).map(n => n.name).sort().join()); assert.deepEqual([...new Set(again)], [f.map(n => n.name).sort().join()], `${what}: the same ones 30 m on`);
+  }
+  for (const [lat, lon, d] of [[43.39, -79.81, 900], [43.9, -78.86, 900], [43.551, -79.585, 10000], [43.5, -79.65, 15000]]) assert.deepEqual(await look(lat, lon, d), [], `${lat},${lon}: out of town`);
+  const names = () => p.evaluate(() => view.names.filter(n => n.few).map(n => n.name).sort().join()), [a, b] = [[43.6702, -79.4132], [43.67044, -79.41296]]; await look(...a, 900); const held = (await look(...b, 900, false)).map(n => n.name).sort().join();
+  assert.equal(await names(), held); await p.evaluate(() => render(false)); assert.equal(await names(), held, "a redraw keeps them"); await p.evaluate(() => render(true)); assert.notEqual(await names(), held, "a ping picks afresh: the nearest");
+  await done(t);
+});
+test("street names: level, by their street, never over a dot, an arrow, a label or each other, at every heading, on a small phone, over a card", async () => {
   await Promise.all(Object.keys(STREETS_AT).flatMap(name => [null, { width: 320, height: 568 }].map(async viewport => {
     const t = await open(name, { ios: true, viewport }), p = t.page; let shown = 0, all = 0; await p.waitForTimeout(1500);
+    assert.deepEqual(await p.evaluate(() => [...new Set(STREETS.streets.flatMap(s => [...s[0].toUpperCase()]))].filter(c => !LETTERS[c])), [], "a letter for every name");
     await p.evaluate(() => { permAsked = true; }); // (the heading is set by hand here: 36 of them)
-    const look = async what => { const r = await streetsRead(p); namesClear(r, `${name}${viewport ? " small" : ""}, ${what}`); shown += r.long.filter(s => r.names.some(n => n.name === s)).length; all += r.long.length; };
+    const look = async what => { const r = await namesRead(p), long = r.names.filter(n => n.seen > 200); namesClear(r, `${name}${viewport ? " small" : ""}, ${what}`); shown += long.filter(n => n.x0 != null).length; all += long.length; };
     for (let h = 0; h < 360; h += 10) { await p.evaluate(h => { dispH = h; place(); }, h); await look(`${h}°`); }
     assert.ok(all > 15 && shown / all > 0.85, `${name}: ${shown} of ${all} streets named`);
-    await p.evaluate(() => { dispH = 0; place(); }); await tapEl(p, ".blip[data-i='1']"); await p.waitForTimeout(500); await look("card open"); await done(t);
+    await p.evaluate(() => { dispH = 0; place(); }); for (const i of [1, 3]) { await closeCard(p); await tapEl(p, `.blip[data-i="${i}"]`); await p.waitForTimeout(500); await look(`card ${i} open`); assert.ok(await p.evaluate(() => view.names.filter(n => n.few).length <= 2), `${name}: only a couple of others over a card`); } await done(t);
   })));
 });
-test("streets come in with the radar line, need nothing from the network, and stay put when the radar redraws", async () => {
-  const t = await boot("king-spadina"), p = t.page, asked = []; p.on("request", r => asked.push(r.url())); await p.goto(at("king-spadina")); assert.equal(await p.$$eval("#strot path", l => l.length), 0, "none before the first ping");
-  await ready(p);
-  const fade = await p.evaluate(() => [...drawn.entries()].map(([name, o]) => { const a = o.line.getAnimations()[0], first = Math.min(...view.items.filter(i => i.v.street && i.v.street.name === name).map(i => { const b = i.el.getAnimations()[0]; return b ? b.startTime + b.effect.getTiming().delay : 0; }));
-    return { late: a.startTime + a.effect.getTiming().delay - first, over: a.effect.getTiming().duration, from: a.effect.getKeyframes()[0].opacity }; }));
-  assert.equal(fade.length, 2); assert.ok(fade.every(f => Math.abs(f.late) < 40 && f.over >= 600 && +f.from === 0), `each fades in slowly from when the line reaches its first dot: ${JSON.stringify(fade)}`);
-  assert.ok(!asked.some(u => /streets/.test(u)), "nothing fetched for them");
-  await p.waitForFunction(() => getComputedStyle(document.querySelector("#sweep")).opacity === "0", null, { timeout: 4000 }); await p.waitForTimeout(900);
-  const same = await p.evaluate(() => { const was = [...drawn.values()].map(o => o.line), spots = [...drawn.values()].map(o => o.text.getAttribute("transform")); redraw(); redraw();
-    const o = [...drawn.values()]; return { kept: o.every((x, i) => x.line === was[i]), still: o.every((x, i) => x.text.getAttribute("transform") === spots[i]), anims: o.flatMap(x => [...x.line.getAnimations(), ...x.text.getAnimations()]).filter(a => a.playState === "running").length, n: document.querySelectorAll("#strot path").length }; });
-  assert.deepEqual(same, { kept: true, still: true, anims: 0, n: 2 }, "a redraw changes nothing you can see");
-  await p.evaluate(() => { last.top = last.top.filter(v => v.street && v.street.name === "Queen"); redraw(); }); assert.deepEqual((await streetsRead(p)).drawn, ["Queen"], "a street goes with its last vehicle");
-  // a ping from 300 m away: the old line fades out where it was while the new one comes
-  await p.evaluate(() => { window.old = drawn.get("Queen").line; last.pos = { ...last.pos, lat: last.pos.lat + 0.0027 }; redraw(true); }); const swap = () => p.evaluate(() => ({ old: old.isConnected, fresh: drawn.get("Queen").line !== old, n: document.querySelectorAll("#strot path").length, names: document.querySelectorAll("#stnames text").length }));
-  assert.deepEqual(await swap(), { old: true, fresh: true, n: 2, names: 2 }); await p.waitForTimeout(500); assert.deepEqual(await swap(), { old: false, fresh: true, n: 1, names: 1 }); await done(t);
+// for each street stretch and name: how far (°) the line was from it at the moment it began to change; what it changes through
+const paintRead = (page, sel) => page.evaluate(sel => {
+  const line = sweepAnim, P = line.effect.getTiming().duration, ox = innerWidth / 2, oy = view.G.cy;
+  return [...document.querySelectorAll(sel)].filter(el => el.style.display !== "none").map(el => {
+    const a = el.getAnimations()[0]; if (!a) return { off: 999 }; const T = a.startTime + a.effect.getTiming().delay, lineAt = ((T - line.startTime) % P) / P * 360, path = el.matches(".street") ? el : el.querySelector(".street");
+    let at; if (path) { const m = path.getScreenCTM(), pts = [...path.getAttribute("d").matchAll(/M([-\d.]+),([-\d.]+)/g)].map(q => new DOMPoint(+q[1], +q[2]).matrixTransform(m)); at = pts[Math.floor(pts.length / 2)]; } else { const m = el.getScreenCTM(); at = { x: m.e, y: m.f }; }
+    const ang = Math.atan2(at.x - ox, oy - at.y) * 180 / Math.PI; return { off: Math.abs(((lineAt - ang + 900) % 360) - 180), through: a.effect.getKeyframes().map(k => +(k.strokeOpacity ?? k.opacity)) };
+  });
+}, sel);
+test("streets are painted by the radar line: they flare as it passes and settle; the last ping's go as it reaches them; a redraw changes nothing", async () => {
+  const t = await boot("king-spadina"), p = t.page, asked = []; p.on("request", r => asked.push(r.url())); await p.goto(at("king-spadina")); assert.equal(await p.$$eval(".street,.stname", l => l.length), 0, "none before the first ping");
+  await ready(p); const painted = await paintRead(p, "#rot .street"), named = await paintRead(p, "#radar > .stname");
+  assert.ok(painted.length > 15 && painted.every(a => a.off < 4), `painted ${painted.map(a => Math.round(a.off))}° from the line`); assert.ok(painted.every(a => a.through[0] === 0 && a.through[1] === 1 && a.through[2] < 0.8 && a.through[2] > 0.3), `through ${painted[0].through}`);
+  assert.ok(named.length >= 1 && named.every(a => a.off < 2), `named ${named.map(a => Math.round(a.off))}° from the line`); assert.ok(!asked.some(u => /streets/.test(u)), "nothing fetched for them");
+  const still = () => p.evaluate(() => ({ busy: document.querySelectorAll(".street,.stname").length && [...document.querySelectorAll(".street,.stname")].filter(e => e.getAnimations().some(a => a.playState === "running")).length, look: [...document.querySelectorAll(".street")].map(e => e.getAttribute("d")).join() + [...document.querySelectorAll(".stname")].map(e => e.getAttribute("transform") + e.style.display).join() }));
+  await p.waitForFunction(() => !sweepAnim, null, { timeout: 5000 }); await p.waitForTimeout(1000); const was = await still(); assert.equal(was.busy, 0); await p.evaluate(() => { redraw(); redraw(); }); assert.deepEqual(await still(), was, "a redraw changes nothing you can see");
+  // ping again, facing another way: the old streets wait for the line, then go
+  await p.evaluate(() => { permAsked = true; setHeading(120); }); await p.waitForFunction(() => Math.abs(dispH - 120) < 0.05, null, { timeout: 4000 }); await tapEl(p, "#ping"); await p.waitForSelector("#ghosts .street", { state: "attached" }); const gone = await paintRead(p, "#ghosts > g:has(.street), #ghosts > .stname");
+  assert.ok(gone.length > 15 && gone.every(a => a.off < 4 && a.through[0] === 1 && a.through[1] === 0), `old streets go ${gone.map(a => Math.round(a.off))}° from the line`);
+  const again = await paintRead(p, "#rot .street"); assert.ok(again.length > 15 && again.every(a => a.off < 4), `repainted ${again.map(a => Math.round(a.off))}° from the line`);
+  assert.equal(await p.$$eval("#radar > .stname", l => l.length), 5); await p.waitForFunction(() => !document.querySelector("#ghosts"), null, { timeout: 4000 }); await p.waitForTimeout(1200); assert.equal((await still()).busy, 0);
+  await p.evaluate(() => { last.top = last.top.filter(v => v.street && v.street.name === "Queen"); redraw(); }); assert.deepEqual((await spotsRead(p)).main.names, ["Queen"], "a street goes with its last vehicle"); await done(t);
 });
 test("which street a vehicle is on: the one it's pointing along at a corner, where it really is on a diversion, none in a loop", async () => {
   const t = await open("king-spadina"), p = t.page;
   const on = await p.evaluate(() => { const st = (lat, lon, heading, more = {}) => { const s = streetOf({ kind: "sc", route: "504", lat, lon, heading, ...more }); return s && s.name; };
     return { cornerNorth: st(43.64535, -79.39500, 344), cornerEast: st(43.64535, -79.39500, 74), diverted: st(43.65112, -79.37527, 72, { route: "501" }), loop: st(43.67620, -79.35950, null), train: st(43.65250, -79.37930, 344, { kind: "train", line: "1" }), trainBeside: st(43.65250, -79.38030, 344, { kind: "train", line: "1" }), carBeside: st(43.65250, -79.38030, 344), trainOff: st(43.6920, -79.3300, 0, { kind: "train", line: "2" }) }; });
   assert.deepEqual(on, { cornerNorth: "Spadina", cornerEast: "King", diverted: "Adelaide", loop: null, train: "Yonge", trainBeside: "Yonge", carBeside: null, trainOff: null });
-  assert.ok(await p.evaluate(() => last.close.some(v => streetOf({ ...v, kind: "sc" })?.name === "King"))); assert.ok(!(await streetsRead(p)).drawn.includes("King"), "nor is a street drawn for a replacement bus"); await done(t);
+  assert.ok(await p.evaluate(() => last.close.some(v => streetOf({ ...v, kind: "sc" })?.name === "King"))); assert.ok(!(await spotsRead(p)).main.names.includes("King"), "nor is a street drawn for a replacement bus"); await done(t);
 });
-test("a wide view: streets thin out, stay under their dots as the scale tightens, and are never more than the vehicles", async () => {
-  const me = scenarios["king-spadina"], near = await open("king-spadina"), a = await streetsRead(near.page); await done(near);
-  const t = await open("king-spadina", { edit: (url, j) => { if (!url.includes("command=vehicleLocations")) return; j.vehicle = [].concat(j.vehicle || []).filter(v => metresFrom(me, v) > 1100);
+test("a wide view: the same spots at the same pace, still on their streets as the scale tightens, never more than a few streets", async () => {
+  const me = scenarios["king-spadina"], t = await open("king-spadina", { edit: (url, j) => { if (!url.includes("command=vehicleLocations")) return; j.vehicle = [].concat(j.vehicle || []).filter(v => metresFrom(me, v) > 1100);
     if (url.includes("r=504&")) j.vehicle.push({ id: "4696", routeTag: "504", dirTag: "504_0_504Acon", lat: String(me.lat + 80 / 110540), lon: String(me.lon), heading: "74", speedKmHr: "0", secsSinceReport: "2", predictable: "true" }); return j; } });
-  await closeCard(t.page); const r = await streetsRead(t.page); assert.ok(await t.page.evaluate(() => view.sc.p < 1)); assert.ok(r.wide < a.wide - 2 && r.wide >= 2.4, `${a.wide} px wide close up, ${r.wide} from afar`);
-  assert.ok(r.drawn.length >= 1 && r.drawn.length <= 5); for (const d of r.dots.filter(d => d.street && !d.moved)) assert.ok(d.off <= d.may, `a dot is ${d.off.toFixed(1)} px off ${d.street}, not ${d.may.toFixed(1)}`); namesClear(r, "wide"); assert.deepEqual(t.errors, []); await t.ctx.close();
+  await closeCard(t.page); await t.page.waitForTimeout(2500); assert.ok(await t.page.evaluate(() => view.sc.p < 1)); const r = await spotsRead(t.page); assert.ok(r.main.names.length >= 1 && r.main.names.length <= 5 && r.few.names.length <= 4);
+  for (const [o, pace] of [[r.main, 5.5], [r.few, 11]]) { assert.ok(o.stray < 2 && o.gap < pace * 1.1, `spots up to ${o.stray.toFixed(1)} px off, ${o.gap.toFixed(1)} px of street without`); assert.match(o.style[0], /,1\.7px,/); } namesClear(await namesRead(t.page), "wide"); assert.deepEqual(t.errors, []); await t.ctx.close();
 });
 
 test("ping with Reduce Motion on: no sweep, dots show at once", async () => {
   const t = await open("king-spadina", { reducedMotion: "reduce" });
-  const r = await t.page.evaluate(() => ({ anims: [...document.querySelectorAll(".blip")].filter(el => el.getAnimations().length).length,
+  const r = await t.page.evaluate(() => ({ anims: [...document.querySelectorAll(".blip,.street,.stname")].filter(el => el.getAnimations().length).length,
     sweep: getComputedStyle(document.querySelector("#sweep")).opacity }));
   assert.deepEqual(r, { anims: 0, sweep: "0" });
   await done(t);
@@ -1757,7 +1790,7 @@ sys.argv = ["x", "go", d + "/f.zip", d + "/f.zip", d + "/out.json"]; runpy.run_p
 const played = async (page, withTimes = false) => (await page.evaluate(() => __t.haptics)).filter(m => !m.prepare)
   .map(({ at, ...m }) => withTimes ? { ...m, at } : m);
 // Opens the app at a scenario and returns its markers as the ping lands: what each is, and the moment the radar
-// line reaches it (when its fade-in starts, on the same clock the harness stamps haptics with).
+// line reaches it (when its fade-in starts; the harness stamps haptics with the real time, which the animation clock follows a frame at a time).
 async function openApp(name, opts = {}) {
   const t = await boot(name, { native: true, ...opts });
   await t.page.goto(site.url);
@@ -1786,6 +1819,7 @@ test("iPhone app: each marker taps as the radar line reaches it: crisp if coming
       assert.ok(t.marks.some(m => tap.at - m.at > -5 && tap.at - m.at < LATE), `${name}: a tap at ${tap.at.toFixed(0)} with the line at no marker`);
       if (i) assert.ok(tap.at - taps[i - 1].at > 45, `${name}: taps ${(tap.at - taps[i - 1].at).toFixed(0)} ms apart blur together`);
     }
+    const late = taps.map(tap => Math.min(...t.marks.map(m => tap.at - m.at).filter(x => x > -5))).sort((a, b) => a - b); assert.ok(late[late.length >> 1] < 15, `${name}: taps run ${late.map(Math.round)} ms behind the line`);
     for (const m of t.marks) { // markers the line reaches together share a tap, played when it reaches the first of them
       assert.ok(taps.some(tap => tap.at - m.at > -75 && tap.at - m.at < LATE), `${name}: no tap for ${m.id}`);
       if (t.marks.some(o => o !== m && Math.abs(o.at - m.at) < 150)) continue;
