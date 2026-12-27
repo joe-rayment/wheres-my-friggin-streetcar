@@ -9,6 +9,16 @@ The radar turns with your phone: up is the way you're facing, so the dots line u
 - **It disagrees with the way you walk.** GPS shows your real direction once you've walked straight for 20 s or more, at least three times as far as GPS is unsure of, on foot by the motion sensor. If the compass is over 55° off that for 10 s, that way is used instead, and the phone's gyro, which magnets don't touch, carries it through your turns for up to 5 minutes. It takes you to be holding the phone the way you're going. In simulated walks that takes about 30 s to put a wrong compass right with decent GPS, longer or not at all among towers, and a right one is left alone.
 - ⓘ says how sure the compass is, or what it's going by instead. Tapping the compass button always gives north up.
 
+## Streets
+Behind the radar, faint bands show the streets the vehicles are on, each with its name, so you can tell which dot is on Queen and which is on King.
+- **Only those streets**: one that a vehicle shown is on right now (for a train, the street above it), so never more than five. A car on diversion brings up the street it's really on. A replacement bus doesn't count.
+- **On the radar's own scale.** Streets go through the same rule as the rings and dots, so a dot sits on its street and the rings stay exact. That's why a straight street bends round the PING button, which stands for the single spot you're on; there, where a few metres of GPS decide which side of you a street is, the band fades out.
+- **Which street.** A streetcar's is the one within 25 m of it that it's pointing along. Of 126 streetcars checked live, 110 were, most of them within 5 m; the other 16 were all in loops at stations or the ends of lines, and those get no street. A train's is within 130 m, or none: Line 2 mostly runs beside Bloor and Danforth, not under them.
+- **Out of the way.** Names take whatever room is left after dots, labels and rings, and go without if there's none. In a wide view the bands get thinner.
+- **Nothing to wait for.** The streets are part of the page (5 KB on the wire). After a ping each one fades in over about a second as the radar line reaches its vehicle, and a redraw leaves it where it is.
+
+Contains information licensed under the [Open Government Licence – Toronto](https://open.toronto.ca/open-data-license/) (the City's [Toronto Centreline](https://open.toronto.ca/dataset/toronto-centreline-tcl/)).
+
 ## How "no replacement buses" works
 - **Streetcars** (UmoIQ/NextBus live GPS): TTC runs replacement buses under streetcar route numbers (501, 504, 506…). Every vehicle has a fleet number; only TTC's streetcar fleet (#4400–4699, Flexity) is shown. The status line says how many buses were ignored.
 - **Subway & LRT** (Lines 1, 2, 4, 5, 6): TTC publishes no train GPS, so positions are estimated from TTC's Next Train Arrival System (`ntas.ttc.ca`) "next train in N min" at the platforms near you, walked back along the scheduled run times (`rail-lines.js`). Shuttle buses never appear in NTAS.
@@ -97,7 +107,7 @@ The time is all network: drawing the radar takes about a millisecond. So a ping 
 - **Streetcar positions** don't depend on where you are, so every route is requested the moment you ping, while location settles. The route numbers are built in (`ROUTES` in `web/index.html`) so this doesn't wait for TTC's route list; the list is still fetched (kept for a day) to pick up new routes, and a test fails when the two differ.
 - **Head start.** While waiting for GPS, a fix already good to ±150 m is used to fetch trains, route layouts and arrival times for that spot. GPS usually lands on the same stops and stations, so those answers are reused and the radar appears as GPS locks. Nothing from the rough spot is ever drawn.
 - **Arrival times come after the picture.** The radar is drawn as soon as positions and route layouts are in; TTC's stop predictions fill in when they answer (about half a second later). A car the predictions put at your stop can turn from hollow to solid at that point.
-- The page is one request: the build puts the rail data inside it.
+- The page is one request: the build puts the rail and street data inside it.
 
 ## One codebase, two places
 | | What | Updates |
@@ -108,7 +118,7 @@ The time is all network: drawing the radar takes about a millisecond. So a ping 
 The page detects the app (`window.RAIL_NATIVE`) and takes location/heading from it instead of asking the browser, and asks it to play haptics (which Safari can't); otherwise the two are identical.
 
 ## Deploy pipeline (GitHub Actions)
-- **`.github/workflows/web.yml`**: on every push/PR touching `web/`, `tests/` or the build: builds `_site/` (stamps the commit + date, shown at the bottom of the ⓘ panel, and puts `rail-lines.js` inside the page) and runs the end-to-end tests on an emulated iPhone, with TTC feeds replayed from `tests/fixtures/` so results don't depend on live traffic. On `main`, a green run deploys `_site/` to GitHub Pages. A red run deploys nothing.
+- **`.github/workflows/web.yml`**: on every push/PR touching `web/`, `tests/` or the build: builds `_site/` (stamps the commit + date, shown at the bottom of the ⓘ panel, and puts `rail-lines.js` and `streets.js` inside the page) and runs the end-to-end tests on an emulated iPhone, with TTC feeds replayed from `tests/fixtures/` so results don't depend on live traffic. On `main`, a green run deploys `_site/` to GitHub Pages. A red run deploys nothing.
 - **`.github/workflows/ios.yml`**: on changes to `ios/`: generates the Xcode project and compiles the app on a macOS runner. Optional TestFlight upload once set up (see [ios/README.md](ios/README.md)).
 
 Pages is set to **Settings → Pages → Source: GitHub Actions** (if it's ever switched back to a branch, the pipeline still tests but skips the deploy with a warning).
@@ -131,6 +141,12 @@ iOS can re-ask for location in home-screen web apps. To avoid that, let the Shor
 A position passed in this way comes with no accuracy, so the page uses the phone's own GPS instead whenever Safari already allows it without asking. Otherwise it uses the launch position, and after 45 seconds says how old it is.
 
 Test any location: `?lat=43.6455&lon=-79.3953&fixed`.
+
+## Updating streets
+`web/streets.js` has the 46 streets with streetcar tracks (diversion tracks too) or a subway or LRT line along them. When track is added, put the street in the table at the top of `tools/build_streets.py`, download "Centreline - Version 2 - 4326.csv" from the City's [Toronto Centreline](https://open.toronto.ca/dataset/toronto-centreline-tcl/) and run (needs `pip install shapely`):
+```
+python3 tools/build_streets.py centreline.csv
+```
 
 ## Updating station data
 Subway/LRT platform order and run times come from TTC GTFS (`rail-lines.js`). When stations change:

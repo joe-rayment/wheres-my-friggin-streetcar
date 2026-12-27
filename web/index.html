@@ -30,6 +30,9 @@ html,body{margin:0;height:100%;overflow:hidden;color:var(--ink);overscroll-behav
 body{position:fixed;inset:0;background:radial-gradient(circle at 50% 50%,#0f2a20 0%,#0a1d16 45%,var(--bg) 100%)}
 
 #radar{position:absolute;inset:0;width:100%;height:100%;touch-action:manipulation}
+#streets{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#strot path{fill:none;stroke:url(#stg);stroke-linecap:round;stroke-linejoin:round}
+#stnames text{fill:#8fb3a4;font:500 11px -apple-system,system-ui,sans-serif;letter-spacing:.03em;text-anchor:middle;paint-order:stroke;stroke:#0a1d16;stroke-width:3px;stroke-linejoin:round}
 #sweep{position:absolute;left:50%;top:calc(50% + var(--cy, 0px));width:var(--D);height:var(--D);margin:calc(var(--D) / -2) 0 0 calc(var(--D) / -2);
   border-radius:50%;opacity:0;pointer-events:none;transition:opacity .25s;
   background:conic-gradient(from 0deg,#38e39a00 0deg,#38e39a00 290deg,#38e39a30 350deg,#38e39a99 360deg)}
@@ -238,6 +241,7 @@ body{position:fixed;inset:0;background:radial-gradient(circle at 50% 50%,#0f2a20
 </style>
 </head>
 <body>
+<svg id="streets" aria-hidden="true"><defs><radialGradient id="stg" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="100"><stop stop-color="#a9c9bc" stop-opacity="0"/><stop stop-color="#a9c9bc"/><stop offset="1" stop-color="#a9c9bc" stop-opacity=".35"/></radialGradient></defs><g id="strot"></g><g id="stnames"></g></svg>
 <svg id="radar" aria-hidden="true"></svg>
 <div id="sweep"></div>
 <div id="edge"></div>
@@ -270,6 +274,10 @@ body{position:fixed;inset:0;background:radial-gradient(circle at 50% 50%,#0f2a20
     information licensed under the <a href="https://open.canada.ca/en/open-government-licence-canada" target="_blank" rel="noopener">Open Government
     Licence – Canada</a> and the <a href="https://www.ontario.ca/page/open-government-licence-ontario" target="_blank" rel="noopener">Open Government
     Licence – Ontario</a>.</p>
+  <p>The faint bands are streets: just the ones the vehicles shown are on (for a train, the street above it), so you can tell which is which. A straight
+    street bends round the button, because the button stands for the spot you're on. A vehicle in a station loop, or a train that isn't under a street, has
+    none. Contains information licensed under the <a href="https://open.toronto.ca/open-data-license/" target="_blank" rel="noopener">Open Government Licence –
+    Toronto</a>.</p>
   <p>Only real streetcars (TTC fleet #4400–4699) and subway/LRT trains are shown. Replacement buses running under streetcar
     route numbers never count toward the 5 nearest; within 150 m they appear as grey ✕ squares so you can check the
     vehicle in front of you. Arrows show direction of travel. Solid, glowing dots are coming toward you; hollow rings are moving away.</p>
@@ -331,6 +339,7 @@ body{position:fixed;inset:0;background:radial-gradient(circle at 50% 50%,#0f2a20
     <button class="x" type="button" data-close aria-label="Back to the map">×</button></form><div id="places" aria-live="polite"></div></div>
 </section>
 <script src="rail-lines.js"></script>
+<script src="streets.js"></script>
 <script>
 "use strict";
 // ---- config ---------------------------------------------------------------
@@ -1424,7 +1433,7 @@ function render(animate) {
     const step = Math.min(G.w, G.h) / 5;
     for (let r = step; r < G.diag; r += step) g += `<circle class="ring" r="${r.toFixed(1)}"/>`;
     svg.innerHTML = g + `<g id="rot">${rot}</g>` + north;
-    view = { G, items: [], rings: [] }; place(); return;
+    view = { G, items: [], rings: [] }; place(); drawStreets(); return;
   }
 
   const { pos, top, close, go, stns = [] } = last, far = top.length ? top[top.length - 1].d : 0;
@@ -1452,17 +1461,112 @@ function render(animate) {
   items.forEach((it, n) => {
     it.n = n;
     it.base = it.v.kind === "bus" ? "bus" : it.v.kind === "go" ? goName(it.v) : labelOf(it.v); it.dist = (it.v.kind === "train" ? "~" : "") + fmtDist(it.v.d) + (it.more ? ` +${it.more}` : "");
-    it.lw = it.base.length * 8.8 + (it.v.turn ? 14 : it.v.noTrip ? 8 : 0) + 5 + it.dist.length * 6.2; // label width, roughly
   });
   const blips = [...items].reverse().map(blipHTML).join(""); // buses drawn under, nearest on top
   const ghosts = reveal ? `<g id="ghosts">${reveal.ghosts.map(gh => gh.html).join("")}</g>` : "";
   svg.innerHTML = g + `<g id="rot">${rot}</g>` + north + ghosts + blips;
   for (const it of items) {
-    it.el = svg.querySelector(`[data-n="${it.n}"]`); it.dir = it.el.querySelector(".dir"); it.txt = it.el.querySelector(".bliplbl");
+    it.el = svg.querySelector(`[data-n="${it.n}"]`); it.dir = it.el.querySelector(".dir"); it.txt = it.el.querySelector(".bliplbl"); it.lw = it.txt.getBBox().width;
   }
-  view = { G, items, sc, rings: [...svg.querySelectorAll(".ringlbl")].map(el => ({ el, r: +el.dataset.r, w: el.textContent.length * 6.4 + 4, deg: 0 })) };
-  place();
+  view = { G, items, sc, rings: [...svg.querySelectorAll(".ringlbl")].map(el => ({ el, r: +el.dataset.r, w: el.getBBox().width + 4, deg: 0 })) };
+  drawStreets(animate); place();
   if (reveal) sweepReveal(svg, items);
+}
+
+// ---- streets: faint, behind the radar, so you can tell which one a dot is on -----------------------------------
+// Only streets that one of the vehicles shown is on (for a train, over it), so there are never more than five. They go through the same
+// rule as everything else on the radar, so a dot sits on its street; that's why a straight street bends round the button. web/streets.js
+// has them all (6 KB, part of the page), so there's nothing to wait for: each fades in as the radar line lights up its vehicle.
+const ON_M = 25, OVER_M = 130;  // how far a streetcar may be from the middle of its street (farther off, it's in a loop); a train, from the street above
+const CROSS_M = 25;             // a street a car isn't pointing along counts as this much further away: which one it's on, at a corner
+let atlasStreets = null;
+const streets = () => atlasStreets ||= window.STREETS.streets.map(([name, runs, ...lines]) => ({ name, runs, lines: lines.map(l => {
+  const out = []; for (let i = 0, x = 0, y = 0; i < l.length; i += 2) out.push({ lon: (x += l[i]) / STREETS.k, lat: (y += l[i + 1]) / STREETS.k }); return out; }) }));
+function streetOf(v) {
+  if (v.street !== undefined) return v.street;
+  const on = v.kind === "train" ? String(v.line) : "s", reach = on === "s" ? ON_M : OVER_M; let best = null, least = Infinity;
+  for (const st of streets()) if (st.runs.includes(on)) for (const l of st.lines) for (let i = 1, a = offsetM(v, l[0]), b; i < l.length; i++, a = b) {
+    b = offsetM(v, l[i]); const ux = b[0] - a[0], uy = b[1] - a[1], f = Math.min(1, Math.max(0, -(a[0] * ux + a[1] * uy) / (ux * ux + uy * uy || 1))), m = Math.hypot(a[0] + f * ux, a[1] + f * uy);
+    if (m > reach || m >= least) continue;
+    const off = v.heading == null ? 0 : angDiff(v.heading, Math.atan2(ux, uy) / rad), far = m + (Math.min(off, 180 - off) > 35 ? CROSS_M : 0);
+    if (far < least) { least = far; best = st; }
+  }
+  return v.street = best;
+}
+function bent(line, pos, sc, edge) { // a street as it lies on the radar, north up: the stretches in view, as points
+  const out = []; let run = null, a = offsetM(pos, line[0]);
+  const add = (x, y) => {
+    const d = Math.hypot(x, y) || 1, r = radiusOf(sc, d); if (r > edge) { run = null; return d; }
+    if (!run) out.push(run = []); run.push([x / d * r, -y / d * r]); return d;
+  };
+  let d = add(...a);
+  for (let i = 1; i < line.length; i++) {
+    const b = offsetM(pos, line[i]), L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    for (let t = 0; t < L;) { t = Math.min(L, t + Math.max(4, d * 0.07)); d = add(lerp(a[0], b[0], t / L), lerp(a[1], b[1], t / L)); } // finer the nearer: that's where it bends
+    a = b;
+  }
+  return out.filter(r => r.length > 1);
+}
+function spotsOn(runs, w, dots, edge) { // where a name w px long fits along it, straight enough to read, the nearest to a dot first
+  const out = [];
+  for (const run of runs) {
+    const at = [0]; for (let i = 1; i < run.length; i++) at.push(at[i - 1] + Math.hypot(run[i][0] - run[i - 1][0], run[i][1] - run[i - 1][1]));
+    let i = 1; const on = s => { while (i > 1 && at[i - 1] > s) i--; while (i < at.length - 1 && at[i] < s) i++; const f = (s - at[i - 1]) / (at[i] - at[i - 1] || 1); return [lerp(run[i - 1][0], run[i][0], f), lerp(run[i - 1][1], run[i][1], f)]; };
+    for (let s = w / 2 + 6; s < at[at.length - 1] - w / 2 - 6; s += 18) {
+      const a = on(s - w / 2), m = on(s), b = on(s + w / 2), x = (a[0] + b[0]) / 2, y = (a[1] + b[1]) / 2;
+      if (Math.hypot(m[0] - x, m[1] - y) > 2.5 || Math.min(...[a, m, b].map(p => Math.hypot(...p))) < R0 + 16 || Math.hypot(...m) > edge) continue;
+      out.push({ x: (x + m[0]) / 2, y: (y + m[1]) / 2, a: Math.atan2(b[1] - a[1], b[0] - a[0]) / rad, d: Math.min(...dots.map(p => Math.hypot(p[0] - m[0], p[1] - m[1]))) });
+    }
+  }
+  out.sort(byDist); // no room on it (a queue of streetcars, say): just beside it
+  return out.concat(...[-13, 13, -23, 23].map(k => out.map(q => ({ ...q, x: q.x - k * Math.sin(q.a * rad), y: q.y + k * Math.cos(q.a * rad) })))).filter(q => Math.hypot(q.x, q.y) > R0 + 10);
+}
+const drawn = new Map(); let drawnAt = null; // name → { line, text: their elements, spots, spot: where the name is now, up: when it has faded in }; the scale and place they were drawn for
+function drawStreets(animate) {
+  const { G, sc } = view, lines = $("#strot"), names = $("#stnames"), found = new Map(), now = document.timeline.currentTime || 0;
+  $("#streets").setAttribute("viewBox", $("#radar").getAttribute("viewBox"));
+  if (sc) for (const v of last.top) { const st = streetOf(v), p = project(last.pos, v, sc); if (st) (found.get(st) || found.set(st, []).get(st)).push(p); }
+  // a new ping at another scale or place: the old ones fade as the new ones come. Otherwise they stay, and just follow
+  const [mx, my] = sc && drawnAt ? offsetM(drawnAt.pos, last.pos) : [0, 0];
+  if (animate && drawnAt && (sc.p !== drawnAt.sc.p || Math.abs(sc.S / drawnAt.sc.S - 1) > 0.03 || Math.hypot(mx, my) * sc.S > 6)) {
+    for (const o of drawn.values()) for (const el of [o.line, o.text]) el.animate({ opacity: [getComputedStyle(el).opacity, 0] }, { duration: 260, fill: "forwards" }).onfinish = () => el.remove();
+    drawn.clear();
+  }
+  for (const [name, o] of drawn) if (![...found.keys()].some(st => st.name === name)) { o.line.remove(); o.text.remove(); drawn.delete(name); }
+  drawnAt = sc ? { sc, pos: last.pos } : null; if (!sc) return;
+  const reach = Math.pow((G.hw - R0) / sc.S, 1 / sc.p), wide = Math.min(7, Math.max(2.4, 16 * (G.hw - R0) / reach)); // as wide as a street is, within reason
+  const g = $("#stg"), [s0, s1] = g.children; g.setAttribute("r", G.diag.toFixed(0)); s0.setAttribute("offset", ((R0 + 4) / G.diag).toFixed(3)); s1.setAttribute("offset", ((R0 + 38) / G.diag).toFixed(3)); // gone at the button, where a few metres either way decide which side of you it's on
+  for (const [st, dots] of found) {
+    const runs = st.lines.flatMap(l => bent(l, last.pos, sc, G.diag + 20)); let o = drawn.get(st.name);
+    if (!o) {
+      const make = (tag, into) => into.appendChild(document.createElementNS("http://www.w3.org/2000/svg", tag));
+      o = { line: make("path", lines), text: make("text", names), spot: null, up: 0 }; o.text.textContent = st.name; o.w = o.text.getComputedTextLength() + 4; drawn.set(st.name, o);
+      const delay = reveal ? Math.min(...dots.map(p => lineReaches(clockAngle(...turned(...p))))) : 0, start = reveal ? reveal.t : now; o.up = start + delay + 900;
+      for (const el of [o.line, o.text]) { const an = el.animate({ opacity: [0, 1] }, { duration: 900, delay, fill: "backwards", easing: "ease-in-out" }); an.startTime = start; }
+    }
+    o.line.setAttribute("d", runs.map(r => "M" + r.map(p => p[0].toFixed(1) + "," + p[1].toFixed(1)).join("L")).join("")); o.line.setAttribute("stroke-width", wide.toFixed(1)); o.line.setAttribute("stroke-opacity", (0.38 - 0.024 * wide).toFixed(2)); // (a thin one needs more to be seen)
+    o.spots = spotsOn(runs, o.w, dots, G.diag);
+    if (o.spot) { const was = o.spot, near = o.spots.reduce((b, q) => Math.hypot(q.x - was.x, q.y - was.y) < Math.hypot(b.x - was.x, b.y - was.y) ? q : b, { x: 1e9, y: 0 }); o.spot = Math.hypot(near.x - was.x, near.y - was.y) < 30 ? near : null; }
+  }
+}
+function placeStreets(taken) { // the names: each somewhere along its street that's on screen and clear of everything else, and there for as long as it is
+  const { G } = view, c = Math.cos(-dispH * rad), s = Math.sin(-dispH * rad);
+  $("#strot").setAttribute("transform", `rotate(${(-dispH).toFixed(2)})`);
+  for (const o of drawn.values()) {
+    const fits = q => { // checked along its length, as a row of small squares
+      const x = q.x * c - q.y * s, y = q.x * s + q.y * c, a = (q.a - dispH) * rad, n = Math.ceil(o.w / 9), dx = Math.cos(a), dy = Math.sin(a), row = [];
+      for (let k = 0; k <= n; k++) { const t = (k / n - 0.5) * (o.w - 8), px = x + t * dx, py = y + t * dy; if (Math.abs(px) > G.w / 2 - 10 || py < -G.hTop - 2 || py > G.hBot + 4 || taken.some(b => px + 7 > b.x0 && px - 7 < b.x1 && py + 7 > b.y0 && py - 7 < b.y1)) return null; row.push({ x0: px - 6, x1: px + 6, y0: py - 6, y1: py + 6 }); }
+      return { x, y, row };
+    };
+    let at = o.spot && fits(o.spot), moved = false;
+    if (!at) for (const q of o.spots) if ((at = fits(q))) { moved = true; o.spot = q; break; }
+    o.text.style.display = at ? "" : "none"; if (!at) { o.spot = null; continue; }
+    let a = (o.spot.a - dispH) % 360; if (a > 180) a -= 360; else if (a < -180) a += 360; // read from the left; once upright it stays that way a little past vertical
+    const lim = o.over ? [80, 100] : [100, 80]; if (a > 90 || a < -90) { const past = Math.abs(a); if (moved || past > lim[0]) o.over = true; } else if (moved || Math.abs(a) < lim[1]) o.over = false;
+    o.text.setAttribute("transform", `translate(${at.x.toFixed(1)},${at.y.toFixed(1)}) rotate(${(a + (o.over ? 180 : 0)).toFixed(1)})`); o.text.setAttribute("dy", ".35em");
+    if (moved && (document.timeline.currentTime || 0) > o.up) o.text.animate({ opacity: [0, 1] }, { duration: 350, easing: "ease-out" });
+    taken.push(...at.row);
+  }
 }
 
 // ---- the radar line: it turns while pinging, and each result appears as the line reaches it --------------------
@@ -1644,6 +1748,8 @@ function place() {
     rg.el.style.display = at ? "" : "none";
     if (at) { rg.deg = at.deg; rg.el.setAttribute("x", at.x.toFixed(2)); rg.el.setAttribute("y", at.y.toFixed(2)); taken.push(at.b); }
   }
+  if (nEl) { const x = +nEl.getAttribute("x"), y = +nEl.getAttribute("y"); taken.push({ x0: x - 9, x1: x + 9, y0: y - 9, y1: y + 9 }); }
+  placeStreets(taken);
 }
 
 function setHTML(el, html) { if (el._html !== html) { el._html = html; el.innerHTML = html; } } // leaves the page alone when nothing changed

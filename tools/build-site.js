@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Builds the site that GitHub Pages serves (and the iPhone app loads): copies web/ to _site/, stamps the build
-// (commit · date) into the page and puts the rail data (rail-lines.js) inside it, so the page is one request.
+// (commit · date) into the page and puts the rail and street data (rail-lines.js, streets.js) inside it, so the page is one request.
 const fs = require("fs"), path = require("path"), { execSync } = require("child_process");
 const root = path.join(__dirname, ".."), src = path.join(root, "web"), out = path.join(root, "_site");
 let sha = process.env.GITHUB_SHA || "";
@@ -10,15 +10,16 @@ const date = new Date().toLocaleDateString("en-CA", { timeZone: "America/Toronto
 
 fs.rmSync(out, { recursive: true, force: true });
 fs.cpSync(src, out, { recursive: true });
-const file = path.join(out, "index.html"), railFile = path.join(out, "rail-lines.js");
-const rail = fs.readFileSync(railFile, "utf8").replace(/^\/\/.*\n/gm, "").trim();
-const html = fs.readFileSync(file, "utf8");
-const built = html
-  .replace(/<meta name="build" content="[^"]*">/, `<meta name="build" content="${sha} · ${date}">`)
-  .replace('<script src="rail-lines.js"></script>', () => `<script>${rail}</script>`);
-if (!built.includes(`content="${sha} · `) || !built.includes(rail) || rail.includes("</script")) throw new Error("build markers not found in web/index.html");
+const file = path.join(out, "index.html");
+let built = fs.readFileSync(file, "utf8").replace(/<meta name="build" content="[^"]*">/, `<meta name="build" content="${sha} · ${date}">`);
+if (!built.includes(`content="${sha} · `)) throw new Error("build marker not found in web/index.html");
+for (const name of ["rail-lines.js", "streets.js"]) {
+  const tag = `<script src="${name}"></script>`, data = fs.readFileSync(path.join(out, name), "utf8").replace(/^\/\/.*\n/gm, "").trim();
+  if (!built.includes(tag) || data.includes("</script")) throw new Error(`${name} can't go into web/index.html`);
+  built = built.replace(tag, () => `<script>${data}</script>`);
+  fs.rmSync(path.join(out, name));
+}
 fs.writeFileSync(file, built);
-fs.rmSync(railFile);
 // the site briefly lived at /web/; send old bookmarks and Home Screen icons to the root
 fs.mkdirSync(path.join(out, "web"));
 fs.writeFileSync(path.join(out, "web", "index.html"), `<!doctype html><meta charset="utf-8"><title>Where's my friggin' streetcar</title>
