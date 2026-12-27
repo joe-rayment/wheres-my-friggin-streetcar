@@ -145,6 +145,7 @@ body{position:fixed;inset:0;background:radial-gradient(circle at 50% 50%,#0f2a20
 .stname{fill:none;stroke:var(--sonar);stroke-width:1.2;stroke-opacity:.8;stroke-linecap:round;stroke-linejoin:round}
 .stname .cut{stroke:#0a1d16;stroke-width:10;stroke-opacity:1}
 .street.few{stroke-opacity:.42}.stname.few{stroke-opacity:.5}
+.tower .cut{stroke-width:6}
 .axis{stroke:var(--sonar-dim);stroke-width:.75;opacity:.55}
 .ringlbl{fill:var(--sonar);opacity:.7;font:600 11px -apple-system,system-ui,sans-serif;paint-order:stroke;stroke:#0a1d16;stroke-width:3px}
 .north{fill:var(--sonar);font:800 13px -apple-system,system-ui,sans-serif}
@@ -274,9 +275,10 @@ body{position:fixed;inset:0;background:radial-gradient(circle at 50% 50%,#0f2a20
     information licensed under the <a href="https://open.canada.ca/en/open-government-licence-canada" target="_blank" rel="noopener">Open Government
     Licence – Canada</a> and the <a href="https://www.ontario.ca/page/open-government-licence-ontario" target="_blank" rel="noopener">Open Government
     Licence – Ontario</a>.</p>
-  <p>The dotted lines are streets: the ones the vehicles shown are on (for a train, the street above it) and, fainter, a few main ones near you. A straight
-    street bends round the button, because the button stands for the spot you're on. A vehicle in a station loop, or a train that isn't under a street, has
-    none. Contains information licensed under the <a href="https://open.toronto.ca/open-data-license/" target="_blank" rel="noopener">Open Government Licence –
+  <p>The dotted lines are streets: the ones the vehicles shown are on (for a train, the street above it) and, fainter, a few main ones near you. Dots in
+    pairs are rails: a subway line where it isn't under a street, and GO, UP, VIA and Northlander lines near their stations and out of town. A straight
+    line bends round the button, because the button stands for the spot you're on. The little tower is the CN Tower: where it stands or, with a tick beside
+    it, which way to look for it. Contains information licensed under the <a href="https://open.toronto.ca/open-data-license/" target="_blank" rel="noopener">Open Government Licence –
     Toronto</a>.</p>
   <p>Only real streetcars (TTC fleet #4400–4699) and subway/LRT trains are shown. Replacement buses running under streetcar
     route numbers never count toward the 5 nearest; within 150 m they appear as grey ✕ squares so you can check the
@@ -340,6 +342,7 @@ body{position:fixed;inset:0;background:radial-gradient(circle at 50% 50%,#0f2a20
 </section>
 <script src="rail-lines.js"></script>
 <script src="streets.js"></script>
+<script src="tracks.js"></script>
 <script>
 "use strict";
 // ---- config ---------------------------------------------------------------
@@ -908,6 +911,12 @@ const LINES = Object.entries(window.RAIL_LINES).map(([line, L]) => ({ line, colo
   dirs: L.dirs.map(seq => { let t = 0; return seq.map(([code, name, lat, lon, mins]) => ({ code, name, lat, lon, t: t += mins })); }) }));
 const ntas = code => once(NTAS + code, () => getJSON(NTAS + code));
 // the trains those platforms list, as time-coordinates along the line: { tp }, in order. from: the first that counts (under 0: still waiting to leave the first station)
+function between(line, a, b, f) { // f of the way from one station to the next, along the track: { p, heading }
+  const t = tracks().find(t => t.runs === String(line)), l = t.lines[0], cum = t.cum ||= lineUp(l), A = onLine(l, cum, a), B = onLine(l, cum, b);
+  if (A.off > 150 || B.off > 150 || A.at === B.at) return { p: { lat: lerp(a.lat, b.lat, f), lon: lerp(a.lon, b.lon, f) }, heading: bearing(a, b) };
+  const at = m => { let i = 1; while (i < l.length - 1 && cum[i] < m) i++; const k = Math.min(1, Math.max(0, (m - cum[i - 1]) / (cum[i] - cum[i - 1] || 1))); return { lat: lerp(l[i - 1].lat, l[i].lat, k), lon: lerp(l[i - 1].lon, l[i].lon, k) }; };
+  const m = lerp(A.at, B.at, f), way = Math.sign(B.at - A.at) * 60; return { p: at(m), heading: bearing(at(m - way), at(m + way)) };
+}
 async function trainsOn(pos, L, seq) { // one line, one direction; null if TTC couldn't be asked
   const k0 = nearestIdx(seq, pos).i, yours = seq[k0], asks = [k0 - 1, k0, k0 + 1].filter(k => k >= 0 && k < seq.length).map(k => seq[k]);
   const res = await Promise.all(asks.map(at => ntas(at.code).catch(() => null)));
@@ -932,13 +941,13 @@ async function trainsOn(pos, L, seq) { // one line, one direction; null if TTC c
   return found.map(o => {
     let j = 1; while (j < seq.length - 1 && seq[j].t < o.tp) j++;
     const a = seq[j - 1], b = seq[j], f = Math.min(1, Math.max(0, (o.tp - a.t) / (b.t - a.t || 1)));
-    const p = { lat: lerp(a.lat, b.lat, f), lon: lerp(a.lon, b.lon, f) };
+    const { p, heading } = between(L.line, a, b, f);
     const toYou = yours.t - o.tp; // minutes until it reaches your nearest station (negative = passed)
     return {
-      kind: "train", line: L.line, ...p, d: meters(pos, p), heading: bearing(a, b),
+      kind: "train", line: L.line, ...p, d: meters(pos, p), heading,
       routeName: `Line ${L.line}`, dirName: dm ? dm[1] : "", dest: dm ? dm[2] : seq[seq.length - 1].name,
       approaching: toYou > -0.3, eta: toYou > -0.3 ? Math.max(0, Math.round(toYou)) : null,
-      stop: { title: yours.name, lat: yours.lat, lon: yours.lon, platform: dm ? dm[1].toLowerCase() : "", code: yours.code, on: { L, seq } }, toStop: alongTo(seq, p, k0), color: L.color, text: L.text,
+      stop: { title: yours.name, lat: yours.lat, lon: yours.lon, platform: dm ? dm[1].toLowerCase() : "", code: yours.code, on: { L, seq } }, toStop: alongTo(seq, { lat: lerp(a.lat, b.lat, f), lon: lerp(a.lon, b.lon, f) }, k0), color: L.color, text: L.text,
     };
   });
 }
@@ -1466,12 +1475,12 @@ function render(animate) {
   const blips = [...items].reverse().map(blipHTML).join(""); // buses drawn under, nearest on top
   const ghosts = reveal ? `<g id="ghosts">${reveal.ghosts.map(gh => gh.html).join("")}</g>` : "";
   const map = streetMap(items, sc, G);
-  svg.innerHTML = g + `<g id="rot">${rot}${map.lines}</g>` + map.lettering + ghosts + wedge + north + blips; // (the wedge over the names, or it would show where they cut the lines)
+  svg.innerHTML = g + `<g id="rot">${rot}${map.lines}</g>` + map.lettering + towerHTML(pos, sc) + ghosts + wedge + north + blips; // (the wedge over the names, or it would show where they cut the lines)
   for (const it of items) {
     it.el = svg.querySelector(`[data-n="${it.n}"]`); it.dir = it.el.querySelector(".dir"); it.txt = it.el.querySelector(".bliplbl"); it.lw = it.txt.getBBox().width;
   }
-  svg.querySelectorAll(":scope > .stname").forEach((el, k) => { map.names[k].el = el; });
-  view = { G, items, sc, names: map.names, sectors: [...svg.querySelectorAll("#rot .street")], rings: [...svg.querySelectorAll(".ringlbl")].map(el => ({ el, r: +el.dataset.r, w: el.getBBox().width + 4, deg: 0 })) };
+  svg.querySelectorAll(":scope > .stname[data-st]").forEach((el, k) => { map.names[k].el = el; });
+  view = { G, items, sc, names: map.names, tower: svg.querySelector(":scope > #tower"), sectors: [...svg.querySelectorAll("#rot .street")], rings: [...svg.querySelectorAll(".ringlbl")].map(el => ({ el, r: +el.dataset.r, w: el.getBBox().width + 4, deg: 0 })) };
   place();
   if (reveal) sweepReveal(svg, items);
 }
@@ -1486,10 +1495,16 @@ function render(animate) {
 const ON_M = 25, OVER_M = 130;  // how far a streetcar may be from the middle of its street (farther off, it's in a loop); a train, from the street above
 const CROSS_M = 25;             // a street a car isn't pointing along counts as this much further away: which one it's on, at a corner
 let atlasStreets = null;
-const streets = () => atlasStreets ||= window.STREETS.streets.map(([name, runs, ...lines]) => {
-  const ls = lines.map(l => { const out = []; for (let i = 0, x = 0, y = 0; i < l.length; i += 2) out.push({ lon: (x += l[i]) / STREETS.k, lat: (y += l[i + 1]) / STREETS.k }); return out; });
-  const lon = ls.flat().map(p => p.lon), lat = ls.flat().map(p => p.lat); return { name, runs, lines: ls, box: [Math.min(...lon), Math.max(...lon), Math.min(...lat), Math.max(...lat)] };
+const unpack = (k, list, rail) => list.map(([name, runs, ...lines]) => {
+  const box = [Infinity, -Infinity, Infinity, -Infinity], ls = lines.map(l => { const out = []; for (let i = 0, x = 0, y = 0; i < l.length; i += 2) {
+    const lon = (x += l[i]) / k, lat = (y += l[i + 1]) / k; out.push({ lon, lat }); box[0] = Math.min(box[0], lon); box[1] = Math.max(box[1], lon); box[2] = Math.min(box[2], lat); box[3] = Math.max(box[3], lat); } return out; });
+  return { name, runs, rail, lines: ls, box };
 });
+const streets = () => atlasStreets ||= unpack(STREETS.k, STREETS.streets, false);
+// …and rails (web/tracks.js, 14 KB): every line that could pick you up in Toronto, the whole way. Drawn as pairs of spots, so they don't pass for streets.
+let atlasTracks = null;
+const tracks = () => atlasTracks ||= unpack(TRACKS.k, TRACKS.tracks, true);
+const trackOf = v => v.kind === "train" ? tracks().find(t => t.runs === String(v.line)) : null; // a train that isn't under a street: its own line
 function streetOf(v) {
   if (v.street !== undefined) return v.street;
   const on = v.kind === "train" ? String(v.line) : "s", reach = on === "s" ? ON_M : OVER_M; let best = null, least = Infinity;
@@ -1500,6 +1515,15 @@ function streetOf(v) {
     if (far < least) { least = far; best = st; }
   }
   return v.street = best;
+}
+const AT_M = 400; // a station this near a line is on it
+const offs = new Map();
+function offLine(st, v) { // metres from a station to a line
+  const key = st.name + v.lat + v.lon; if (offs.has(key)) return offs.get(key); let least = Infinity;
+  if (v.lon > st.box[0] - 0.01 && v.lon < st.box[1] + 0.01 && v.lat > st.box[2] - 0.01 && v.lat < st.box[3] + 0.01) for (const l of st.lines) for (let i = 1, a = offsetM(v, l[0]), b; i < l.length; i++, a = b) {
+    b = offsetM(v, l[i]); const ux = b[0] - a[0], uy = b[1] - a[1], f = Math.min(1, Math.max(0, -(a[0] * ux + a[1] * uy) / (ux * ux + uy * uy || 1))); least = Math.min(least, Math.hypot(a[0] + f * ux, a[1] + f * uy));
+  }
+  offs.set(key, least); return least;
 }
 function bent(line, pos, sc, edge) { // a street as it lies on the radar, north up: the stretches in view, as points
   const out = []; let run = null, a = offsetM(pos, line[0]);
@@ -1524,7 +1548,7 @@ const LETTERS = { A: [6, "m0,8l3,-8l3,8m-5,-2.6h4"], B: [5, "v8h2.9a2.1,2.1 0 0 
   H: [5.2, "v8m5.2,-8v8m-5.2,-4.1h5.2"], I: [0, "v8"], J: [3.8, "m3.8,0v6a1.9,2 0 0 1 -3.8,0"], K: [5, "v8m4.8,-8l-4.8,5m1.8,-1.9l3.2,4.9"], L: [4.3, "v8h4.3"], M: [6.4, "m0,8v-8l3.2,5l3.2,-5v8"], N: [5.2, "m0,8v-8l5.2,8v-8"],
   O: [5.4, "m0,2.7a2.7,2.7 0 0 1 5.4,0v2.6a2.7,2.7 0 0 1 -5.4,0z"], P: [5, "m0,8v-8h2.8a2.2,2.2 0 0 1 0,4.4h-2.8"], Q: [5.4, "m0,2.7a2.7,2.7 0 0 1 5.4,0v2.6a2.7,2.7 0 0 1 -5.4,0zm3.3,3l2.3,2.7"], R: [5.1, "m0,8v-8h2.8a2.2,2.2 0 0 1 0,4.4h-2.8m2.6,0l2.5,3.6"],
   S: [5, "m4.8,1.9a2.1,1.9 0 0 0 -2.1,-1.9h-.5a1.95,1.95 0 0 0 0,3.9h.7a2.05,2.05 0 0 1 0,4.1h-.6a2.2,1.9 0 0 1 -2.2,-1.9"], T: [5.4, "h5.4m-2.7,0v8"], U: [5.2, "v5.4a2.6,2.6 0 0 0 5.2,0v-5.4"], V: [5.8, "l2.9,8l2.9,-8"], W: [7.8, "l2,8l1.9,-6.4l1.9,6.4l2,-8"],
-  X: [5.2, "l5.2,8m0,-8l-5.2,8"], Y: [5.4, "l2.7,4.2l2.7,-4.2m-2.7,4.2v3.8"], Z: [5, "h5l-5,8h5"], "'": [0, "v1.8"], " ": [1.8, ""], 2: [5, "m0,2.4a2.45,2.4 0 0 1 4.9,0c0,2 -3,3.4 -4.9,5.6h5"], 7: [5, "h5l-3.4,8"] };
+  X: [5.2, "l5.2,8m0,-8l-5.2,8"], Y: [5.4, "l2.7,4.2l2.7,-4.2m-2.7,4.2v3.8"], Z: [5, "h5l-5,8h5"], "'": [0, "v1.8"], " ": [1.8, ""], 2: [5, "m0,2.4a2.45,2.4 0 0 1 4.9,0c0,2 -3,3.4 -4.9,5.6h5"], 7: [5, "h5l-3.4,8"], 1: [1.8, "m0,1.7l1.8,-1.7v8"], 4: [5.2, "m3.9,8v-8l-3.9,5.6h5.2"], 5: [4.8, "m4.4,0h-3.7l-.5,3.6a2.5,2.4 0 1 1 -.2,3.3"], 6: [4.9, "m4,0c-2.4,.7 -4,2.9 -4,5.5a2.45,2.45 0 1 0 .4,-1.3"] };
 function engrave(text) { // → [how wide it is, its strokes], centred on 0,0
   let w = -3.4; for (const ch of text) w += LETTERS[ch][0] + 3.4;
   let x = -w / 2, d = ""; for (const ch of text) { const [cw, strokes] = LETTERS[ch]; if (strokes) d += `M${x.toFixed(1)},-4${strokes}`; x += cw + 3.4; }
@@ -1534,7 +1558,7 @@ const nameSpot = new Map(); // street → where its name was last put, so a redr
 const APART = 55; // the other streets keep this many px from the rest where they run side by side
 let few = [];     // the ones shown
 function streetMap(items, sc, G) { // the streets under the vehicles shown and a few more: { lines, lettering: SVG, north up and level; names: [{ name, w: px wide, spots: where it could go }] }
-  const { pos, top } = last, edge = G.diag, far = Math.pow((edge - R0) / sc.S, 1 / sc.p), found = new Map(), cells = new Map(), cell = (x, y) => Math.floor(x / 20) * 1000 + Math.floor(y / 20);
+  const { pos, top, go } = last, edge = G.diag, far = Math.pow((edge - R0) / sc.S, 1 / sc.p), found = new Map(), cells = new Map(), cell = (x, y) => Math.floor(x / 20) * 1000 + Math.floor(y / 20);
   const trace = st => { // the beam's spots along it, all at one pace. It stops at the button: you're on it, give or take GPS
     const out = [];
     for (const l of st.lines) for (const run of bent(l, pos, sc, edge)) for (let i = 1, s = 0; i < run.length; i++) {
@@ -1544,23 +1568,37 @@ function streetMap(items, sc, G) { // the streets under the vehicles shown and a
     }
     return out;
   };
-  for (const v of top) { const st = streetOf(v); if (st) (found.get(st) || found.set(st, []).get(st)).push(project(pos, v, sc)); }
-  const shown = [...found].map(([st, dots]) => ({ st, dots, spots: trace(st) })), mid = o => o.spots.filter((q, i) => i % 4 === 0 && q.r < 250);
+  const put = (st, v) => (found.get(st) || found.set(st, []).get(st)).push(project(pos, v, sc));
+  for (const v of top) { const st = streetOf(v); if (st) put(st, v); }
+  for (const v of top) if (!streetOf(v) && trackOf(v)) put(trackOf(v), v);
+  if (!top.length && go) for (const st of tracks().filter(t => /^[A-Z]/.test(t.runs) && offLine(t, go) < AT_M).slice(0, 2)) put(st, go); // out of town: the line through the station offered
+  const mid = o => o.spots.filter((q, i) => i % 4 === 0 && q.r < 250), shown = [], took = new Set(), at8 = (x, y) => Math.round(x / 8) * 1000 + Math.round(y / 8);
+  // where two share the way (UP and GO, a subway and the street over it), it's drawn once: for the first of them
+  const alone = o => { if (o.st.rail) o.spots = o.spots.filter(q => ![-8, 0, 8].some(dx => [-8, 0, 8].some(dy => took.has(at8(q.x + dx, q.y + dy))))); return o; };
+  const keep = o => { for (const q of o.spots) took.add(at8(q.x, q.y)); shown.push(o); return o; };
+  for (const [st, dots] of found) { const o = alone({ st, dots, spots: trace(st) }); if (o.spots.length) keep(o); }
   // the others: main streets that cross a good part of the view, the nearest you first; between pings the ones already up stay unless one's a lot nearer
   const was = few, span = (o, k) => Math.max(...o.mid.map(q => q[k])) - Math.min(...o.mid.map(q => q[k])), ways = { true: 0, false: 0 }, clamp = (x, a, b) => Math.min(b, Math.max(a, x));
-  const near = streets().filter(({ box, runs }) => !runs.includes("-") && Math.hypot(...offsetM(pos, { lon: clamp(pos.lon, box[0], box[1]), lat: clamp(pos.lat, box[2], box[3]) })) < far).filter(st => !found.has(st))
-    .map(st => { const o = { st, up: was.includes(st), spots: trace(st) }; o.mid = mid(o); return o; }).filter(o => o.mid.length * 4 * PACE > 160)
-    .map(o => ({ ...o, across: span(o, "x") > span(o, "y"), d: Math.min(...o.mid.map(q => q.r)) - (o.up ? 80 : 0) })).sort(byDist);
-  const rest = shown.map(o => ({ ...o, mid: mid(o) })); few = [];
-  for (const [each, all] of G.hTop + G.hBot < 380 ? [[1, 2]] : [[2, 4], [3, 3]]) for (const o of near) { // two each way; three the same way if there's nothing the other; over a card, one
-    if (few.length >= all || ways[o.across] >= each || few.includes(o.st)) continue;
-    if (rest.some(u => o.mid.filter(q => u.mid.some(p => Math.hypot(p.x - q.x, p.y - q.y) < (o.up ? APART - 15 : APART))).length > o.mid.length / 2)) continue;
-    ways[o.across]++; rest.push(o); shown.push(o); few.push(o.st);
+  const others = (list, test = () => true) => list.filter(st => !found.has(st) && test(st) && Math.hypot(...offsetM(pos, { lon: clamp(pos.lon, st.box[0], st.box[1]), lat: clamp(pos.lat, st.box[2], st.box[3]) })) < far)
+    .map(st => ({ st, up: was.includes(st), spots: trace(st) }));
+  const crossing = o => { o.mid = mid(o); return o.mid.length * 4 * PACE > 160; }, rank = o => ({ ...o, across: span(o, "x") > span(o, "y"), d: Math.min(...o.mid.map(q => q.r)) - (o.up ? 80 : 0) });
+  const rest = shown.map(o => ({ ...o, mid: mid(o) })), short = G.hTop + G.hBot < 380; few = [];
+  const crowds = o => rest.some(u => o.mid.filter(q => u.mid.some(p => Math.hypot(p.x - q.x, p.y - q.y) < (o.up ? APART - 15 : APART))).length > o.mid.length / 2);
+  const add = o => { ways[o.across]++; rest.push(o); keep(o); few.push(o.st); };
+  const near = others(streets(), st => !st.runs.includes("-")).filter(crossing).map(rank).sort(byDist);
+  for (const [each, all] of short ? [[1, 2]] : [[2, 4], [3, 3]]) for (const o of near) { // two each way; three the same way if there's nothing the other; over a card, one
+    if (few.length >= all || ways[o.across] >= each || few.includes(o.st) || crowds(o)) continue;
+    add(o);
   }
+  // then rails: one through a GO station that's on the radar, and where streets are scarce (out of town), whichever are near
+  const stops = items.filter(it => it.v.kind === "go").map(it => it.v), at = st => stops.some(v => offLine(st, v) < AT_M);
+  const room = Math.max(few.length < 3 ? (short ? 2 : 4) - few.length : 0, stops.length && !short ? 1 : 0), railways = room ? others(tracks(), st => /^[A-Z]/.test(st.runs) && (few.length < 3 || at(st))) : [];
+  const line = railways.filter(crossing).map(o => { o = rank(o); if (at(o.st)) o.d = tracks().indexOf(o.st) - 1000; return o; }).sort(byDist);
+  for (let n = 0; n < line.length && few.length < 5; n++) { const o = alone(line[n]); if (few.filter(st => st.rail).length < room && crossing(o) && !crowds(o)) add(o); }
   const draw = (list, cls) => { // one path for each stretch the line paints at a time
     const sectors = [];
     for (const o of list) o.spots.forEach(({ x, y }, i) => {
-      if ((!o.dots && i % 2) || items.some(it => Math.hypot(it.x0 - x, it.y0 - y) < 14)) return; // the others get every second spot; none runs through a marker
+      if ((o.st.rail ? i % (o.dots ? 3 : 4) > 1 : !o.dots && i % 2) || items.some(it => Math.hypot(it.x0 - x, it.y0 - y) < 14)) return; // the others get every second spot, rails go two by two; none runs through a marker
       const k = Math.floor(clockAngle(x, y) / SECTOR); sectors[k] = (sectors[k] || "") + `M${x.toFixed(1)},${y.toFixed(1)}h.01`;
     });
     return sectors.map((d, k) => `<path class="${cls}" data-k="${k}" d="${d}"/>`).join("");
@@ -1569,10 +1607,34 @@ function streetMap(items, sc, G) { // the streets under the vehicles shown and a
   const names = shown.map((o, n) => { // a name goes by the nearest of its vehicles, or partway out; not where streets cross, where it could be either's
     const [w, d] = engrave(o.st.name.toUpperCase()), crossed = q => [-20, 0, 20].some(dx => [-20, 0, 20].some(dy => cells.get(cell(q.x + dx, q.y + dy)) & ~(1 << n)));
     const spots = o.spots.filter((q, i) => i % 3 === 0).map(q => ({ ...q, d: (o.dots ? Math.min(...o.dots.map(p => Math.hypot(p[0] - q.x, p[1] - q.y))) : Math.abs(q.r - 150)) + (crossed(q) ? 80 : 0) })).sort(byDist);
-    return { name: o.st.name, few: !o.dots, w: w * 0.92, d, spots };
+    return { name: o.st.name, few: !o.dots, rail: o.st.rail, w: w * 0.92, d, spots };
   });
   return { names, lines: draw(shown.filter(o => !o.dots), "street few") + draw(shown.filter(o => o.dots), "street"),
     lettering: names.map(nm => `<g class="stname${nm.few ? " few" : ""}" data-st="${esc(nm.name)}"><g transform="scale(.92)"><path class="cut" d="${nm.d}M${(-nm.w / 1.84).toFixed(1)},0h${(nm.w / 0.92).toFixed(1)}"/><path d="${nm.d}"/></g></g>`).join("") };
+}
+// The CN Tower, in the same one stroke: where it stands or, when that's off the screen, at the edge in its direction with a tick pointing
+// on: what you'd look for on the skyline. Always upright. 22 px tall, its foot (0,0) on the spot.
+const TOWER = { lat: 43.64257, lon: -79.38706 }, TOWER_M = 50e3; // seen from about as far as Burlington or Oshawa on a clear day
+const TOWER_D = "M0,-24v6.5m-1,0h2M0,-17.5v3M-4.2,-12.8a4.2,1.7 0 0 1 8.4,0a4.2,1.5 0 0 1 -8.4,0M-1.1,-11.3L-2.6,0M1.1,-11.3L2.6,0";
+function towerHTML(pos, sc) {
+  const d = meters(pos, TOWER); if (d > TOWER_M) return "";
+  const [x, y] = project(pos, TOWER, sc); return `<g id="tower" class="stname few tower" data-x="${x.toFixed(1)}" data-y="${y.toFixed(1)}"><path class="cut" d="${TOWER_D}"/><path d="${TOWER_D}"/><path class="on" d="M-3,1.8L0,-1.8L3,1.8"/></g>`;
+}
+function placeTower(taken) {
+  const el = view.tower, { G } = view; if (!el) return;
+  const [x, y] = turned(+el.dataset.x, +el.dataset.y), r = Math.hypot(x, y), xl = G.w / 2 - 10, yt = G.hTop, yb = G.hBot + 2, inside = Math.abs(x) <= xl && y - 24 >= -yt && y <= yb;
+  const free = b => !taken.some(t => b.x0 < t.x1 && b.x1 > t.x0 && b.y0 < t.y1 && b.y1 > t.y0); let at = null;
+  if (inside) { const b = { x0: x - 6, x1: x + 6, y0: y - 26, y1: y + 2 }; if (free(b)) at = { x, y, b }; }
+  else { // the middle of it on the true bearing; nearer in if something's there
+    const ux = x / r, uy = y / r, off = 11 + 8 * Math.abs(uy), edge = Math.min(ux ? (xl - 8) / Math.abs(ux) : 1e9, uy < 0 ? (yt - 22) / -uy : uy > 0 ? (yb - 24) / uy : 1e9);
+    for (let k = 0; k < 6 && !at; k++) {
+      const R = edge - k * 12, cx = ux * R, cy = uy * R, tx = cx + ux * off, ty = cy + uy * off, b = { x0: Math.min(cx - 6, tx - 4), x1: Math.max(cx + 6, tx + 4), y0: Math.min(cy - 14, ty - 4), y1: Math.max(cy + 14, ty + 4) };
+      if (Math.hypot(Math.max(b.x0, -b.x1, 0), Math.max(b.y0, -b.y1, 0)) > R0 + 4 && free(b)) at = { x: cx, y: cy + 12, b, on: `translate(${(ux * off).toFixed(1)},${(uy * off - 12).toFixed(1)}) rotate(${clockAngle(ux, uy).toFixed(1)})` };
+    }
+  }
+  view.towerAt = at; el.style.display = at ? "" : "none"; if (!at) return;
+  el.setAttribute("transform", `translate(${at.x.toFixed(1)},${at.y.toFixed(1)})`); taken.push(at.b);
+  const on = el.querySelector(".on"); on.style.display = at.on ? "" : "none"; if (at.on) on.setAttribute("transform", at.on);
 }
 function placeNames(taken) { // each level, across its street (or beside it) where it's on screen and clear of everything else, and there for as long as it is
   const { G, names = [] } = view; if (!names.length) return;
@@ -1631,6 +1693,7 @@ function ghostsOf() { // the last ping's dots, where they are on screen now, to 
     out.push({ html: el.outerHTML, a: clockAngle(it.x, it.y) });
   }
   for (const el of view.sectors || []) out.push({ html: `<g transform="rotate(${(-dispH).toFixed(2)})">${el.outerHTML}</g>`, a: sectorAngle(el) });
+  if (view.towerAt) out.push({ html: view.tower.outerHTML.replace('id="tower"', ""), a: clockAngle(view.towerAt.x, view.towerAt.y - 12) });
   for (const nm of view.names || []) if (nm.at) out.push({ html: nm.el.outerHTML, a: clockAngle(nm.at.x, nm.at.y) });
   return out;
 }
@@ -1641,6 +1704,7 @@ function sweepReveal(svg, items) {
     an.startTime = reveal.t; // on the line's clock; also keeps a re-render mid-sweep in step
   };
   items.forEach(it => run(it.el, [0, 1], lineReaches(clockAngle(it.x, it.y))));
+  if (view.towerAt) run(view.tower, [0, 1], lineReaches(clockAngle(view.towerAt.x, view.towerAt.y - 12)));
   view.names.forEach(nm => nm.at && run(nm.el, [0, 1], lineReaches(clockAngle(nm.at.x, nm.at.y))));
   const rests = [...view.sectors].map(el => +getComputedStyle(el).strokeOpacity); // (all read before any is set going: in turns, each would cost the browser a fresh look at the page)
   view.sectors.forEach((el, k) => { // streets flare as the line paints them, then settle, as a tube's phosphor does
@@ -1697,7 +1761,6 @@ function place() {
     nEl.setAttribute("x", (nx * k).toFixed(1)); nEl.setAttribute("y", (ny * k).toFixed(1));
   }
   updateDirections();
-  if (!items.length) return;
 
   // A marker's distance from the button is never changed: that is what the ring labels are read against. If its
   // true direction is off-screen or under an open card, it slides round its own ring to the nearest spot that shows.
@@ -1784,7 +1847,7 @@ function place() {
   if (nEl) { const x = +nEl.getAttribute("x"), y = +nEl.getAttribute("y"); taken.push({ x0: x - 9, x1: x + 9, y0: y - 9, y1: y + 9 }); }
   for (const it of items) if (it.dir) { const x = it.x + 20 * Math.sin((it.v.heading - H) * rad), y = it.y - 20 * Math.cos((it.v.heading - H) * rad); taken.push({ x0: x - 7, x1: x + 7, y0: y - 7, y1: y + 7 }); } // its arrow
   for (const it of items) if (it.v === sel) taken.push({ x0: it.x - 21, x1: it.x + 21, y0: it.y - 21, y1: it.y + 21 }); // the ring round the one whose card is open
-  placeNames(taken);
+  placeTower(taken); placeNames(taken);
 }
 
 function setHTML(el, html) { if (el._html !== html) { el._html = html; el.innerHTML = html; } } // leaves the page alone when nothing changed
