@@ -145,7 +145,7 @@ body{position:fixed;inset:0;background:radial-gradient(circle at 50% 50%,#0f2a20
 .stname{fill:none;stroke:var(--sonar);stroke-width:1.2;stroke-opacity:.8;stroke-linecap:round;stroke-linejoin:round}
 .stname .cut{stroke:#0a1d16;stroke-width:10;stroke-opacity:1}
 .street.few{stroke-opacity:.42}.stname.few{stroke-opacity:.5}
-.tower .cut{stroke-width:6}
+.tower .spots{stroke-width:1.7}.tower .here{stroke-width:3.4}
 .axis{stroke:var(--sonar-dim);stroke-width:.75;opacity:.55}
 .ringlbl{fill:var(--sonar);opacity:.7;font:600 11px -apple-system,system-ui,sans-serif;paint-order:stroke;stroke:#0a1d16;stroke-width:3px}
 .north{fill:var(--sonar);font:800 13px -apple-system,system-ui,sans-serif}
@@ -277,8 +277,8 @@ body{position:fixed;inset:0;background:radial-gradient(circle at 50% 50%,#0f2a20
     Licence – Ontario</a>.</p>
   <p>The dotted lines are streets: the ones the vehicles shown are on (for a train, the street above it) and, fainter, a few main ones near you. Dots in
     pairs are rails: a subway line where it isn't under a street, and GO, UP, VIA and Northlander lines near their stations and out of town. A straight
-    line bends round the button, because the button stands for the spot you're on. The little tower is the CN Tower: where it stands or, with a tick beside
-    it, which way to look for it. Contains information licensed under the <a href="https://open.toronto.ca/open-data-license/" target="_blank" rel="noopener">Open Government Licence –
+    line bends round the button, because the button stands for the spot you're on. The CN Tower is marked with one spot where it stands or, when that's off
+    the screen, three running off the edge towards it. Contains information licensed under the <a href="https://open.toronto.ca/open-data-license/" target="_blank" rel="noopener">Open Government Licence –
     Toronto</a>.</p>
   <p>Only real streetcars (TTC fleet #4400–4699) and subway/LRT trains are shown. Replacement buses running under streetcar
     route numbers never count toward the 5 nearest; within 150 m they appear as grey ✕ squares so you can check the
@@ -1612,29 +1612,32 @@ function streetMap(items, sc, G) { // the streets under the vehicles shown and a
   return { names, lines: draw(shown.filter(o => !o.dots), "street few") + draw(shown.filter(o => o.dots), "street"),
     lettering: names.map(nm => `<g class="stname${nm.few ? " few" : ""}" data-st="${esc(nm.name)}"><g transform="scale(.92)"><path class="cut" d="${nm.d}M${(-nm.w / 1.84).toFixed(1)},0h${(nm.w / 0.92).toFixed(1)}"/><path d="${nm.d}"/></g></g>`).join("") };
 }
-// The CN Tower, in the same one stroke: where it stands or, when that's off the screen, at the edge in its direction with a tick pointing
-// on: what you'd look for on the skyline. Always upright. 22 px tall, its foot (0,0) on the spot.
+// The CN Tower, engraved and spotted like a street: one spot where it stands or, when that's off the screen, three running off the edge towards
+// it. Not shown where there's no room for the name.
 const TOWER = { lat: 43.64257, lon: -79.38706 }, TOWER_M = 50e3; // seen from about as far as Burlington or Oshawa on a clear day
-const TOWER_D = "M0,-24v6.5m-1,0h2M0,-17.5v3M-4.2,-12.8a4.2,1.7 0 0 1 8.4,0a4.2,1.5 0 0 1 -8.4,0M-1.1,-11.3L-2.6,0M1.1,-11.3L2.6,0";
+let towerSide = 0; // which side of its spot the name was on last: it stays there while it can
 function towerHTML(pos, sc) {
-  const d = meters(pos, TOWER); if (d > TOWER_M) return "";
-  const [x, y] = project(pos, TOWER, sc); return `<g id="tower" class="stname few tower" data-x="${x.toFixed(1)}" data-y="${y.toFixed(1)}"><path class="cut" d="${TOWER_D}"/><path d="${TOWER_D}"/><path class="on" d="M-3,1.8L0,-1.8L3,1.8"/></g>`;
+  if (meters(pos, TOWER) > TOWER_M) return "";
+  const [x, y] = project(pos, TOWER, sc), [w, d] = engrave("CN TOWER"), h = w / 2;
+  return `<g id="tower" class="stname few tower" data-x="${x.toFixed(1)}" data-y="${y.toFixed(1)}" data-w="${.92 * w}"><path class="spots"/><g class="name"><g transform="scale(.92)"><path class="cut" d="${d}M${-h},0H${h}"/><path d="${d}"/></g></g></g>`;
 }
 function placeTower(taken) {
   const el = view.tower, { G } = view; if (!el) return;
-  const [x, y] = turned(+el.dataset.x, +el.dataset.y), r = Math.hypot(x, y), xl = G.w / 2 - 10, yt = G.hTop, yb = G.hBot + 2, inside = Math.abs(x) <= xl && y - 24 >= -yt && y <= yb;
-  const free = b => !taken.some(t => b.x0 < t.x1 && b.x1 > t.x0 && b.y0 < t.y1 && b.y1 > t.y0); let at = null;
-  if (inside) { const b = { x0: x - 6, x1: x + 6, y0: y - 26, y1: y + 2 }; if (free(b)) at = { x, y, b }; }
-  else { // the middle of it on the true bearing; nearer in if something's there
-    const ux = x / r, uy = y / r, off = 11 + 8 * Math.abs(uy), edge = Math.min(ux ? (xl - 8) / Math.abs(ux) : 1e9, uy < 0 ? (yt - 22) / -uy : uy > 0 ? (yb - 24) / uy : 1e9);
-    for (let k = 0; k < 6 && !at; k++) {
-      const R = edge - k * 12, cx = ux * R, cy = uy * R, tx = cx + ux * off, ty = cy + uy * off, b = { x0: Math.min(cx - 6, tx - 4), x1: Math.max(cx + 6, tx + 4), y0: Math.min(cy - 14, ty - 4), y1: Math.max(cy + 14, ty + 4) };
-      if (Math.hypot(Math.max(b.x0, -b.x1, 0), Math.max(b.y0, -b.y1, 0)) > R0 + 4 && free(b)) at = { x: cx, y: cy + 12, b, on: `translate(${(ux * off).toFixed(1)},${(uy * off - 12).toFixed(1)}) rotate(${clockAngle(ux, uy).toFixed(1)})` };
+  const [x, y] = turned(+el.dataset.x, +el.dataset.y), r = Math.hypot(x, y), h = el.dataset.w / 2, xl = G.w / 2 - 8, yt = G.hTop, yb = G.hBot + 2, box = (x, y, w, h) => ({ x0: x - w, x1: x + w, y0: y - h, y1: y + h });
+  const free = b => b.x0 >= 4 - G.w / 2 && b.x1 <= G.w / 2 - 4 && b.y0 >= -yt - 10 && b.y1 <= yb + 10 && Math.hypot(Math.max(b.x0, -b.x1, 0), Math.max(b.y0, -b.y1, 0)) > R0 + 4 && !taken.some(t => b.x0 < t.x1 && b.x1 > t.x0 && b.y0 < t.y1 && b.y1 > t.y0);
+  let at = null; const fit = (dots, nx, ny) => { const b = [box(nx, ny, h + 4, 8), { x0: Math.min(...dots.map(d => d[0])) - 2, x1: Math.max(...dots.map(d => d[0])) + 2, y0: Math.min(...dots.map(d => d[1])) - 2, y1: Math.max(...dots.map(d => d[1])) + 2 }]; if (b.every(free)) at = { x: dots[0][0], y: dots[0][1], dots, nx, ny, b }; return at; };
+  if (Math.abs(x) <= xl && y >= -yt && y <= yb) for (const side of [towerSide, 0, 1, 2, 3]) { const [sx, sy] = [[0, 13], [0, -13], [h + 9, 0], [-h - 9, 0]][side]; if (fit([[x, y]], x + sx, y + sy)) { towerSide = side; break; } }
+  else { // the spots on the true bearing, the name just inside them, or below or above; nearer in if something's there
+    const ux = x / r, uy = y / r, edge = Math.min(ux ? xl / Math.abs(ux) : 1e9, uy < 0 ? yt / -uy : uy > 0 ? yb / uy : 1e9), back = 2 * PACE + Math.min(ux ? (h + 6) / Math.abs(ux) : 1e9, uy ? 10 / Math.abs(uy) : 1e9);
+    for (let k = 0; k < 8 && !at; k++) {
+      const R = edge - k * 10, wide = G.w / 2 - 8 - h, dots = [0, 1, 2].map(i => [ux * (R - i * PACE), uy * (R - i * PACE)]), [mx, my] = dots[1], level = x => Math.max(-wide, Math.min(wide, x)), clear = 11 + PACE * Math.abs(uy);
+      fit(dots, level(ux * (R - back)), uy * (R - back)) || fit(dots, level(mx), my + clear) || fit(dots, level(mx), my - clear);
     }
   }
+  if (at) at.on = at.dots.length > 1;
   view.towerAt = at; el.style.display = at ? "" : "none"; if (!at) return;
-  el.setAttribute("transform", `translate(${at.x.toFixed(1)},${at.y.toFixed(1)})`); taken.push(at.b);
-  const on = el.querySelector(".on"); on.style.display = at.on ? "" : "none"; if (at.on) on.setAttribute("transform", at.on);
+  const dots = el.querySelector(".spots"); dots.setAttribute("d", at.dots.map(d => `M${d[0].toFixed(1)},${d[1].toFixed(1)}h0`).join("")); dots.classList.toggle("here", !at.on);
+  el.querySelector(".name").setAttribute("transform", `translate(${at.nx.toFixed(1)},${at.ny.toFixed(1)})`); taken.push(...at.b);
 }
 function placeNames(taken) { // each level, across its street (or beside it) where it's on screen and clear of everything else, and there for as long as it is
   const { G, names = [] } = view; if (!names.length) return;
@@ -1693,7 +1696,7 @@ function ghostsOf() { // the last ping's dots, where they are on screen now, to 
     out.push({ html: el.outerHTML, a: clockAngle(it.x, it.y) });
   }
   for (const el of view.sectors || []) out.push({ html: `<g transform="rotate(${(-dispH).toFixed(2)})">${el.outerHTML}</g>`, a: sectorAngle(el) });
-  if (view.towerAt) out.push({ html: view.tower.outerHTML.replace('id="tower"', ""), a: clockAngle(view.towerAt.x, view.towerAt.y - 12) });
+  if (view.towerAt) out.push({ html: view.tower.outerHTML.replace('id="tower"', ""), a: clockAngle(view.towerAt.x, view.towerAt.y) });
   for (const nm of view.names || []) if (nm.at) out.push({ html: nm.el.outerHTML, a: clockAngle(nm.at.x, nm.at.y) });
   return out;
 }
@@ -1704,7 +1707,7 @@ function sweepReveal(svg, items) {
     an.startTime = reveal.t; // on the line's clock; also keeps a re-render mid-sweep in step
   };
   items.forEach(it => run(it.el, [0, 1], lineReaches(clockAngle(it.x, it.y))));
-  if (view.towerAt) run(view.tower, [0, 1], lineReaches(clockAngle(view.towerAt.x, view.towerAt.y - 12)));
+  if (view.towerAt) run(view.tower, [0, 1], lineReaches(clockAngle(view.towerAt.x, view.towerAt.y)));
   view.names.forEach(nm => nm.at && run(nm.el, [0, 1], lineReaches(clockAngle(nm.at.x, nm.at.y))));
   const rests = [...view.sectors].map(el => +getComputedStyle(el).strokeOpacity); // (all read before any is set going: in turns, each would cost the browser a fresh look at the page)
   view.sectors.forEach((el, k) => { // streets flare as the line paints them, then settle, as a tube's phosphor does

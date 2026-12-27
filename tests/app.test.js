@@ -577,7 +577,7 @@ const namesRead = page => page.evaluate(() => {
     return { name: nm.name, seen, x0: a.x, y0: a.y, x1: c.x, y1: c.y, tilt: Math.atan2(m.b, m.a), off: Math.min(...line.map(([x, y]) => Math.hypot(Math.max(a.x - x, x - c.x, 0), Math.max(a.y - y, y - c.y, 0)))) };
   });
   const taken = [...view.items.map(i => { const r = i.el.querySelector("circle").getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2; return { what: "dot " + labelOf(i.v), x0: x - 10, x1: x + 10, y0: y - 10, y1: y + 10 }; }),
-    ...[...document.querySelectorAll("#radar > #tower,.bliplbl,.dir,.selring,.ringlbl,#north,#hint,#status,#ping,#toBtn,#compassBtn,#infoBtn,#sheet:not([hidden])")].filter(e => getComputedStyle(e).display !== "none" && e.textContent.trim() + e.id + e.getAttribute("class")).map(e => box(e, e.id || e.textContent || e.getAttribute("class")))];
+    ...[...document.querySelectorAll("#radar > #tower path:not(.cut),.bliplbl,.dir,.selring,.ringlbl,#north,#hint,#status,#ping,#toBtn,#compassBtn,#infoBtn,#sheet:not([hidden])")].filter(e => getComputedStyle(e).display !== "none" && e.textContent.trim() + e.id + e.getAttribute("class")).map(e => box(e, e.closest("#tower") ? "tower" : e.id || e.textContent || e.getAttribute("class")))];
   return { names, taken, w: innerWidth, h: innerHeight };
 });
 function namesClear(r, what) {
@@ -658,21 +658,22 @@ test("rails: out of town, the line through the station offered, bright, in pairs
     assert.ok(on >= 0.9 * stations.length, `${f}: ${on} of ${stations.length} stations on a line`); }
   await done(w);
 });
-test("the CN Tower: where it stands, or at the edge on its true bearing with a tick pointing on; upright, clear of everything, painted by the line; not from further than you'd see it", async () => {
+test("the CN Tower: where it stands, or at the edge on its true bearing with spots running on; its name level, clear of everything, painted by the line; not from further than you'd see it", async () => {
   await Promise.all([["spadina-front", null], ["queen-yonge", { width: 320, height: 568 }], ["king-spadina", null]].map(async ([name, viewport]) => {
     const t = await open(name, { ios: true, viewport }), p = t.page; await p.waitForTimeout(2800); await p.evaluate(() => { permAsked = true; }); let shown = 0, edge = 0;
     for (let h = 0; h < 360; h += 10) {
-      const r = await p.evaluate(h => { dispH = h; place(); const a = view.towerAt, el = document.querySelector("#radar > #tower"), hidden = getComputedStyle(el).display === "none"; if (!a) return { hidden }; const [x, y] = turned(...project(last.pos, TOWER, view.sc)), m = el.getScreenCTM();
-        return { hidden, on: !!a.on, x: a.x, y: a.y, tx: x, ty: y, brg: angDiff(clockAngle(a.x, a.y - 12), (bearing(last.pos, TOWER) - h + 720) % 360), tilt: Math.atan2(m.b, m.a) }; }, h), what = `${name} ${h}°`;
+      const r = await p.evaluate(h => { dispH = h; place(); const a = view.towerAt, el = document.querySelector("#radar > #tower"), hidden = getComputedStyle(el).display === "none"; if (!a) return { hidden }; const [x, y] = turned(...project(last.pos, TOWER, view.sc)), m = el.querySelector(".name").getScreenCTM(), dots = el.querySelector(".spots").getAttribute("d").match(/M/g).length;
+        return { hidden, dots, on: !!a.on, x: a.x, y: a.y, tx: x, ty: y, brg: angDiff(clockAngle(a.x, a.y), (bearing(last.pos, TOWER) - h + 720) % 360), tilt: Math.atan2(m.b, m.a) }; }, h), what = `${name} ${h}°`;
       const { names, taken, w, h: H } = await namesRead(p); namesClear({ names, taken, w, h: H }, what);
-      if (r.x == null) { assert.ok(r.hidden, what); continue; } shown++; edge += r.on; assert.ok(!r.hidden && r.tilt === 0, what);
+      if (r.x == null) { assert.ok(r.hidden, what); continue; } shown++; edge += r.on; assert.ok(!r.hidden && r.tilt === 0 && r.dots === (r.on ? 3 : 1), what);
       if (r.on) assert.ok(r.brg < 1, `${what}: ${r.brg.toFixed(1)}° off its bearing`); else assert.ok(Math.hypot(r.x - r.tx, r.y - r.ty) < 0.2, `${what}: not where it stands`);
-      const me = taken.find(b => b.what === "tower"), hit = taken.find(b => b !== me && me.x0 + 1 < b.x1 && me.x1 - 1 > b.x0 && me.y0 + 1 < b.y1 && me.y1 - 1 > b.y0 && !/^(status|hint)$/.test(b.what)); assert.ok(!hit, `${what}: over ${hit && hit.what}`);
-      assert.ok(me.x0 >= 0 && me.x1 <= w && me.y0 >= 0 && me.y1 <= H, `${what}: runs off the screen`);
+      const mine = taken.filter(b => b.what === "tower"); assert.equal(mine.length, 2, what);
+      for (const me of mine) { const hit = taken.find(b => b.what !== "tower" && me.x0 + 1 < b.x1 && me.x1 - 1 > b.x0 && me.y0 + 1 < b.y1 && me.y1 - 1 > b.y0 && !/^(status|hint)$/.test(b.what)); assert.ok(!hit, `${what}: over ${hit && hit.what}`);
+        assert.ok(me.x0 >= 4 && me.x1 <= w - 4 && me.y0 >= 0 && me.y1 <= H, `${what}: runs off the screen`); }
     }
     assert.ok(shown >= 30, `${name}: shown at ${shown} of 36 headings`); await done(t);
   }));
-  const t = await open("spadina-front"), p = t.page; const [a] = await p.evaluate(async () => { sweepStart(); await new Promise(ok => setTimeout(ok, 50)); render(true); const el = document.querySelector("#radar > #tower"), a = el.getAnimations()[0], P = sweepAnim.effect.getTiming().duration, T = a.startTime + a.effect.getTiming().delay; return [angDiff(((T - sweepAnim.startTime) % P) / P * 360, clockAngle(view.towerAt.x, view.towerAt.y - 12))]; }); assert.ok(a < 2, `painted ${a}° from the line`);
+  const t = await open("spadina-front"), p = t.page; const [a] = await p.evaluate(async () => { sweepStart(); await new Promise(ok => setTimeout(ok, 50)); render(true); const el = document.querySelector("#radar > #tower"), a = el.getAnimations()[0], P = sweepAnim.effect.getTiming().duration, T = a.startTime + a.effect.getTiming().delay; return [angDiff(((T - sweepAnim.startTime) % P) / P * 360, clockAngle(view.towerAt.x, view.towerAt.y))]; }); assert.ok(a < 2, `painted ${a}° from the line`);
   const at = (lat, lon) => p.evaluate(([lat, lon]) => { last.pos = { ...last.pos, lat, lon }; last.top = []; last.close = []; last.stns = []; last.go = null; render(false); return !!view.towerAt; }, [lat, lon]);
   assert.equal(await at(43.39, -79.81), true, "from Burlington, with nothing else on the radar"); assert.equal(await at(44.38, -79.69), false, "not from Barrie"); await done(t);
 });
