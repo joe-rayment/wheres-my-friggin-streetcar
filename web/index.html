@@ -298,8 +298,9 @@ body{position:fixed;inset:0;background:radial-gradient(circle at 50% 50%,#0f2a20
   <p>A dashed amber ring and ↩&#xFE0E; mark a short turn: TTC has put that car on a trip that ends partway along the route.
     If it turns back before your stop it's drawn hollow. Short turns ordered on the spot show up as soon as dispatch
     reassigns the car, often only a few stops ahead, so ping again before you commit.</p>
-  <p>On board: once you've moved at vehicle speed (16 km/h) with this open, it works out which TTC vehicle you're on, usually
-    within a minute, and a strip at the bottom says so: its number, where it ends, the streets still to come. Amber means it turns
+  <p>On board: once you've moved at vehicle speed (16 km/h) with this open, it works out which TTC vehicle you're on. A strip
+    at the bottom has a guess straight away, with the next two likeliest (tap it for how likely each is), and is usually sure within a
+    minute or two, as the way you go and when you stop rule out the rest. Then it says where yours ends and the streets still to come. Amber means it turns
     back early, has left its route, changed route, or a car ahead has gone off the route. When the route's other cars all go the same
     way there, it's TTC's published route that's out of date, and it just says which street they run on. It keeps checking until you get off.
     Subway and LRT trains can't be recognized: TTC doesn't publish where they are.</p>
@@ -2441,13 +2442,13 @@ const fingers = new Map(); let press = null, fling = null; // fingers down; pres
 // ---- on board: which vehicle are you on? -------------------------------------
 // Moving at a speed only a vehicle keeps up, you're on something. TTC reports where each of its vehicles is every 30 s
 // (all at once, each position 2–11 s old by its own clock): yours is the one that keeps turning up where you were at that moment.
+// A likely one is named as a guess, with the next two, until the rest are ruled out.
 // Then it's followed, so you hear when TTC turns it back early, puts it on another route, or it leaves its route.
 const RIDE_MPS = 4.5;            // 16 km/h, kept up for 10 s
 const TRACE_MS = 5 * 60e3, TRACE_ACC = 60; // where you've been; a fix rougher than this says nothing about it
-const LAGS = [0, 3, 6, 9, 12];   // s a reported position may be behind its time stamp
-const WITH_M = 70;               // your car's reports land this close to where you were (a car is 30 m long, GPS is off by 10–20 m)
-const SPAN_M = 120;              // …at places this far apart: it went with you, you weren't just standing next to it
-const CLEAR_M = 15;              // a runner-up this close behind could just as well be the one: two cars nose to tail
+// How old a reported position is by its own time stamp: on 28 Dec 2026, by the cars' own GPS clocks, 6 s mostly, over 15 s for a quarter, 30 s for a few
+const LAGS = [[0, .16], [4, .22], [8, .2], [12, .14], [16, .1], [21, .08], [26, .06], [32, .04]]; // [s, how often]
+const SPAN_M = 120;              // it has kept up with you this far: you weren't just standing next to it
 const LEFT_M = 130;              // your car this far from where you were: you've got off
 const FEED_MS = 30e3;            // how often TTC's feed changes
 const LOOK_MS = 2.5 * 60e3;      // how long to keep looking for a match after you last moved at speed
@@ -2473,39 +2474,65 @@ function speedOf(trace) { // m/s over the last 10 or 20 s, only for steady progr
   }
   return v;
 }
-function rodeWith(trace, pts) { // how many of a vehicle's latest reports in a row were where you were, and how far off on average
-  let best = null;
-  for (const lag of LAGS) {
-    let n = 0, sum = 0; const at = [];
-    for (let i = pts.length - 1; i >= 0 && n < 5; i--) {
-      const you = whereAt(trace, pts[i].t - lag * 1000); if (!you) { if (n) break; continue; }
-      const d = meters(you, pts[i]); if (d > WITH_M) break;
-      n++; sum += d; at.push(pts[i]);
-    }
-    const cost = sum / n + 30 / n; // the closest fit, more reports counting for more
-    if (n && (!best || cost < best.cost)) best = { cost, n, m: sum / n, span: Math.max(...at.map(x => meters(x, at[0]))) };
-  }
-  return best;
+// Where you were at t, how far off that may be, and how you were going: { lat, lon, sig, v, deg }. With no fix near then (the page wasn't open
+// yet, a gap), it's reckoned from the nearest, and the further off that is the less it says. null: no telling.
+function youAt(trace, t) {
+  const a = trace[0], z = trace[trace.length - 1]; if (!z || t < a.t - 40e3 || t > z.t + 15e3) return null;
+  let i = trace.findIndex(f => f.t >= t); if (i < 0) i = trace.length - 1;
+  const b = trace[i], c = trace[Math.max(0, i - 1)], out = t < a.t ? a.t - t : t > z.t ? t - z.t : Math.min(b.t - t, t - c.t); // ms from the nearest fix
+  const mid = Math.min(z.t, Math.max(a.t, t)), p = whereAt(trace, Math.max(a.t, mid - 5000)), q = whereAt(trace, Math.min(z.t, mid + 5000)), s = p && q ? Math.min(z.t, mid + 5000) - Math.max(a.t, mid - 5000) : 0;
+  const v = s > 3000 ? meters(p, q) / s * 1000 : null, f = t < a.t || t > z.t ? 0 : b.t > c.t ? (t - c.t) / (b.t - c.t) : 0, on = t < a.t ? a : t > z.t ? z : null;
+  const k = on && v != null ? (t - on.t) / s * 0.7 : 0; // (it won't have gone at that speed all the while)
+  const at = on ? { lat: on.lat + (v != null ? (q.lat - p.lat) * k : 0), lon: on.lon + (v != null ? (q.lon - p.lon) * k : 0) } : { lat: lerp(c.lat, b.lat, f), lon: lerp(c.lon, b.lon, f) };
+  return { ...at, sig: Math.hypot(20, b.acc) + 5 * out / 1000, v, deg: v > 3 ? bearing(p, q) : null };
 }
-const onWhich = (trace, near) => [...near].map(([id, c]) => ({ id, ...rodeWith(trace, c.pts) })) // likeliest first
-  .filter(c => c.n >= 2 && c.span >= SPAN_M).sort((a, b) => a.m - b.m);
+// How likely each vehicle is the one you're on: → [{ id, p, sure, … }], likeliest first. Each of its reports counts for or against: was it where
+// you were, going your way, at your speed? One you're not on may be there once, but not time after time as you move. A stray report only
+// counts against; it doesn't undo the rest. What it did before you got on doesn't count: once it's back to nothing for it, the count starts anew.
+const SPREAD_M = 1200, STRAY = 0.04;  // vehicles you're not on are anywhere over this stretch · how often a report is just wrong
+const PRIOR = { car: 0.35, bus: 0.08 }; // before any report, against your being on none of them
+const SURE_P = 0.9, GUESS_P = 0.15;     // say so plainly · say it as a guess
+function weigh(trace, pts) {
+  let s = 0, n = 0, from = null, last = null, span = 0, fits = false;
+  for (const r of pts) {
+    let sum = 0, all = 0, you = null;
+    for (const [lag, w] of LAGS) {
+      const y = youAt(trace, r.t - lag * 1000); if (!y) continue; you ||= y; all += w;
+      const turn = y.deg != null && r.deg >= 0 && r.v > 1 ? angDiff(r.deg, y.deg) : 0, dv = y.v != null && r.v != null ? r.v - y.v : 0;
+      sum += w * Math.exp(-((meters(y, r) / y.sig) ** 2) / 2) / (y.sig * 2.507) * (turn < 60 ? 1 : Math.max(0.03, Math.exp(-(((turn - 60) / 30) ** 2) / 2))) * (0.3 + 0.7 * Math.exp(-((dv / 5) ** 2) / 2));
+    }
+    if (!all) continue;
+    let l = Math.log(((1 - STRAY) * sum / all + STRAY / SPREAD_M / 2) * SPREAD_M * 2);
+    fits = l > 0; if (fits) l *= last ? Math.min(1, Math.max(0.15, meters(you, last) / 80)) : 1; // standing side by side, it's the same thing said twice
+    if (s <= 0) { s = 0; n = 0; from = null; span = 0; }
+    s += l; if (fits) { n++; last = you; from ||= you; span = Math.max(span, meters(from, you)); }
+  }
+  return { s, n, span, fits };
+}
+function rate(trace, near) {
+  const all = [...near].map(([id, c]) => ({ id, ...weigh(trace, c.pts) })).filter(c => c.n && c.s > 0), odds = c => (isStreetcar(c.id) ? PRIOR.car : PRIOR.bus) * Math.exp(c.s), sum = all.reduce((m, c) => m + odds(c), 1);
+  for (const c of all) c.p = odds(c) / sum;
+  all.sort((a, b) => b.p - a.p);
+  if (all[0]) all[0].sure = all[0].p >= SURE_P && all[0].n >= 2 && all[0].span >= SPAN_M;
+  return all;
+}
 
 function moved(f) { // every fix, from the location watch or the app
   const z = trace[trace.length - 1];
   if (f.acc > TRACE_ACC || (z && f.t - z.t < 900)) return;
   trace.push(f); while (trace[0].t < f.t - TRACE_MS) trace.shift();
   const fast = speedOf(trace) >= RIDE_MPS;
-  if (fast || ride) { lookUntil = Date.now() + LOOK_MS; if (!NATIVE && watchId != null) watchStart(); }
-  if (fast && !lookT && !looking) { if (!ride) { lookFrom = Date.now(); near.clear(); } look(); }
+  if (fast || (ride && ride.known)) { lookUntil = Date.now() + LOOK_MS; if (!NATIVE && watchId != null) watchStart(); }
+  if (fast && !lookT && !looking) { if (!ride) lookFrom = Date.now(); look(); }
   else if (!ride && !$("#ride").hidden) drawRide(); // giving up
 }
-// → { list, at }. While looking: the streetcar routes' vehicles, and if it's none of those after a while every bus too. (The one
+// → { list, at }. While looking: the streetcar routes' vehicles, and if none of those looks likely after a while every bus too. (The one
 // request for all vehicles is big, and leaves out those on no trip: a streetcar on a detour, say.)
 // Once found: its route's, and it alone if it has left that route.
 const BUS_AFTER_MS = 45e3;
 async function vehiclesNow() {
-  if (!ride) {
-    const [feed, all] = await Promise.all([streetcarFeed(), Date.now() - lookFrom > BUS_AFTER_MS ? umo("command=vehicleLocations&a=ttc&t=0").catch(() => null) : null]);
+  if (!ride || !ride.known) {
+    const [feed, all] = await Promise.all([streetcarFeed(), Date.now() - lookFrom > BUS_AFTER_MS && !(ride && ride.streetcar && ride.p >= 0.5) ? umo("command=vehicleLocations&a=ttc&t=0").catch(() => null) : null]);
     const have = new Set(feed.list.map(v => v.id));
     return { list: [...feed.list, ...arr(all && all.vehicle).filter(v => !have.has(v.id))], at: feed.at };
   }
@@ -2519,7 +2546,7 @@ async function look() {
   try {
     const { list, at } = await vehiclesNow(), me = trace[trace.length - 1], ages = [];
     for (const v of list) {
-      const age = +v.secsSinceReport * 1000, p = { lat: +v.lat, lon: +v.lon, t: at - age }; ages.push(age);
+      const age = +v.secsSinceReport * 1000, p = { lat: +v.lat, lon: +v.lon, t: at - age, v: v.speedKmHr == null ? null : +v.speedKmHr / 3.6, deg: v.heading == null ? -1 : +v.heading }; ages.push(age);
       let c = near.get(v.id);
       if (!c) { if (!me || meters(p, me) > 600) continue; near.set(v.id, c = { pts: [] }); }
       const z = c.pts[c.pts.length - 1]; c.v = { ...v, seen: p.t };
@@ -2530,29 +2557,36 @@ async function look() {
   } catch {}
   looking = false;
   if (ride && Date.now() - ride.sure > LOST_MS) ride = null;
-  if (Date.now() < lookUntil && document.visibilityState === "visible") lookT = setTimeout(look, next);
+  if (Date.now() < lookUntil && document.visibilityState === "visible") { clearTimeout(lookT); lookT = setTimeout(look, next); }
+  else if (ride && !ride.known && Date.now() >= lookUntil) ride = null; // a guess doesn't outlast the ride
   drawRide();
 }
 async function decide(list) {
-  const fits = onWhich(trace, near), top = fits[0], mine = ride && near.get(ride.id);
-  let id = ride && ride.id, or = null;
-  if (mine) {
-    const now = rodeWith(trace, mine.pts), z = mine.pts[mine.pts.length - 1], you = whereAt(trace, z.t - 6000);
-    if (now) ride.sure = Date.now();
-    else if (you && meters(you, z) > LEFT_M && ++ride.apart >= 2) { // two reports in a row without you
-      ride = null; id = null; lookFrom = Date.now(); if (speedOf(trace) < RIDE_MPS) lookUntil = 0;
+  const odds = rate(trace, near), top = odds[0], mine = ride && near.get(ride.id), its = c => near.get(c.id).v;
+  let id = null, known = false, or = null;
+  if (mine && ride.known) { // followed until it's plainly without you
+    const z = mine.pts[mine.pts.length - 1], now = odds.find(c => c.id === ride.id), off = LAGS.map(([lag]) => whereAt(trace, z.t - lag * 1000)).filter(Boolean).map(you => meters(you, z));
+    id = ride.id; known = true;
+    if (now && now.fits) { ride.sure = Date.now(); ride.apart = 0; }
+    else if (z.t !== ride.apartT && off.length && Math.min(...off) > LEFT_M) {
+      ride.apartT = z.t;
+      if (++ride.apart >= 2) { ride = null; id = null; known = false; lookFrom = Date.now(); near.clear(); if (speedOf(trace) < RIDE_MPS) lookUntil = 0; return; } // two reports in a row without you
     }
-    if (now) ride.apart = 0;
-    if (now && top && top.id !== id && top.n >= 3 && now.m - top.m > CLEAR_M) id = top.id; // the one behind it, after all
-  }
-  if (!id && top) id = top.id;
+    if (top && top.id !== id && top.sure) id = top.id; // another one, after all
+  } else if (top && top.p >= GUESS_P) {
+    const held = ride && odds.find(c => c.id === ride.id); id = held && held.p > top.p * 0.7 ? held.id : top.id; // (no flitting between two)
+  } else ride = null;
   if (!id) return;
-  const rival = fits.find(c => c.id !== id), own = fits.find(c => c.id === id);
-  if (rival && own && rival.n >= Math.min(own.n, 3) && rival.m - own.m < CLEAR_M) or = rival.id; // (one that has kept up with you just as long)
-  await rideFacts(id, or, list);
+  const own = odds.find(c => c.id === id), next = odds.filter(c => c.id !== id), twin = own && next.find(c => c.p > 0.1 * own.p && c.n >= 2 && its(c).routeTag === its(own).routeTag && its(c).dirTag === its(own).dirTag);
+  if (own && own.n >= 2 && own.span >= SPAN_M && own.p + (twin ? twin.p : 0) >= SURE_P) { known = true; if (twin && own.p < SURE_P) or = twin.id; } // nose to tail, it could just as well be either: the trip is what matters
+  const others = known ? [] : await Promise.all(next.slice(0, 2).map(async c => {
+    const v = its(c), rc = await routeConfig(v.routeTag).catch(() => null), d = rc && rc.dirs.find(d => d.tag === v.dirTag);
+    return { id: c.id, route: v.routeTag, streetcar: isStreetcar(c.id), p: c.p, way: d ? `${d.name.toLowerCase()}bound` : "" };
+  }));
+  await rideFacts(id, or, list, { known, p: own ? own.p : 1, others });
 }
 // What's known of the vehicle you're on. warn: what you'd want to know before it's too late, worst first.
-async function rideFacts(id, or, list) {
+async function rideFacts(id, or, list, how) { // how: { known, p: how likely, others: the next likeliest, if it's a guess }
   const { v, pts } = near.get(id), was = ride && ride.id === id ? ride : null, streetcar = isStreetcar(id);
   const fleet = list.filter(x => x.routeTag === v.routeTag && isStreetcar(x.id)).map(x => ({ id: x.id, route: x.routeTag, dirTag: x.dirTag, lat: +x.lat, lon: +x.lon, heading: +x.heading }));
   let rc = await routeConfig(v.routeTag).catch(() => null);
@@ -2561,7 +2595,7 @@ async function rideFacts(id, or, list) {
   const here = pts[pts.length - 1], dir = rc && rc.dirs.find(d => d.tag === v.dirTag), old = was && was.route === v.routeTag && was.plan;
   const plan = dir || old || (rc && streetcar && usualWay(rc, v.routeTag, fleet, pts)) || null;
   const from = old && was.from && was.from.idx === (plan && plan.idx) ? was.from : plan; // the trip it was on when you got on
-  const r = { id, or, route: v.routeTag, streetcar, plan, from, trip: !!dir, guess: !dir && (!old || was.guess), since: was ? was.since : Date.now(), sure: Date.now(), apart: was ? was.apart : 0, heard: [],
+  const r = { id, or, ...how, route: v.routeTag, streetcar, plan, from, trip: !!dir, guess: !dir && (!old || was.guess), since: was ? was.since : Date.now(), sure: was && how.known ? was.sure : Date.now(), apart: was ? was.apart : 0, apartT: was ? was.apartT : 0, heard: [],
     first: was ? was.first : v.routeTag, name: rc ? rc.title.replace(/^\d+\s*/, "") : "", warn: [], note: "", ahead: null, off: 0, like: 0, left: [], streets: [], last: "" };
   if (plan) {
     const cum = lineUp(plan.all), on = onLine(plan.all, cum, here);
@@ -2596,8 +2630,8 @@ async function rideFacts(id, or, list) {
     if (o.off >= 2 && !o.on) r.note = `${esc(v.routeTag)}s are running ${where}. Expect yours to as well`;
     else r.warn.push(["ahead", `A car ahead is ${where}. Yours may go that way too`]);
   }
-  const heard = r.warn.map(w => w[0]), news = !was || heard.some(k => !was.heard.includes(k)); // (a warning already felt isn't felt again)
-  r.heard = [...new Set([...(was ? was.heard : []), ...heard])];
+  const heard = r.warn.map(w => w[0]), news = r.known && (!was || !was.known || heard.some(k => !was.heard.includes(k))); // (a warning already felt isn't felt again; a guess isn't felt)
+  r.heard = r.known ? [...new Set([...(was ? was.heard : []), ...heard])] : [];
   ride = r;
   if (news) feel({ notify: r.warn.length ? "warning" : "success" }); // felt when it's recognized, and at each new warning
 }
@@ -2682,29 +2716,34 @@ const RIDE = { kind: "ride" };
 const rideBadge = r => `<span class="badge" style="background:${r.streetcar ? "var(--sc);color:#fff" : "#33413c;color:#cfd8d4"}">${esc((r.plan && r.plan.branch) || r.route)}</span>`;
 const rideWhat = r => r.streetcar ? "car" : ROUTES.includes(r.route) ? "replacement bus" : "bus";
 const rideCar = r => `${rideWhat(r)} ${esc(r.id)}${r.or ? ` or ${esc(r.or)}` : ""}`;
+const rideOr = o => o.route !== ride.route ? `${esc(o.route)} ${rideCar(o)} ${o.way}`.trim() : ride.plan && o.way === `${ride.plan.name.toLowerCase()}bound` ? esc(o.id) : `${esc(o.id)} ${o.way}`.trim();
+const rideMaybe = r => r.p >= 0.6 ? "Probably" : "Maybe";
 const rideTo = r => !r.plan ? "" : r.guess ? `, ${esc(r.plan.name.toLowerCase())}bound` : ` → ${esc(r.last)}`;
 function drawRide() {
   const el = $("#ride"), was = el.hidden;
   let html = "";
   if (ride) {
-    const w = ride.warn[0];
-    html = `${rideBadge(ride)}<span class="rt"><b>You're on ${rideCar(ride)}${rideTo(ride)}</b>
+    const w = ride.known && ride.warn[0];
+    html = !ride.known ? `${rideBadge(ride)}<span class="rt"><b>${rideMaybe(ride)} ${rideCar(ride)}${rideTo(ride)}</b>
+      <span>${ride.others.length ? `Or ${ride.others.map(rideOr).join(", or ")}` : "Making sure as you move…"}</span></span>`
+      : `${rideBadge(ride)}<span class="rt"><b>You're on ${rideCar(ride)}${rideTo(ride)}</b>
       <span class="${w ? "warn" : "ok"}">${w ? w[1] : ride.note ? ride.note : ride.plan ? (ride.streetcar ? "✓ Goes all the way" : "On its route") + (ride.streets.length > 1 ? `: ${esc(ride.streets.join(" → "))}` : "") : ""}</span></span>`;
   } else if (Date.now() < lookUntil && Date.now() - lookFrom < 90e3) html = `<span class="rt"><b>You're on the move</b><span>Working out what you're on…</span></span>`;
-  setHTML(el, html); el.hidden = !html; el.classList.toggle("bad", !!(ride && ride.warn.length));
+  setHTML(el, html); el.hidden = !html; el.classList.toggle("bad", !!(ride && ride.known && ride.warn.length));
   document.body.classList.toggle("riding", !!html);
   if (sel === RIDE) { if (!ride) sel = null; redraw(); } else if (was !== el.hidden) render(false); // the radar makes room
 }
 function rideCard(r) {
   const ok = !r.warn.length, dir = r.plan ? `${r.plan.name}bound` : "", stops = r.left.slice(0, 3).map(s => esc(shortStop(s.title)));
   return `${cardHead(rideBadge(r), `${esc(r.name)}${dir ? ` · ${esc(dir)}` : ""}`, r.plan && !r.guess ? r.last : "")}
-    <div class="sh-id"><span class="chip ${r.streetcar ? "ok" : "warn"}">You're on</span> ${rideWhat(r)} <b>${esc(r.id)}</b>${r.or ? ` or <b>${esc(r.or)}</b> · one right behind the other` : ""}</div>
+    <div class="sh-id"><span class="chip ${r.streetcar && r.known ? "ok" : "warn"}">${r.known ? "You're on" : rideMaybe(r)}</span> ${rideWhat(r)} <b>${esc(r.id)}</b>${r.or ? ` or <b>${esc(r.or)}</b> · one right behind the other` : ""}</div>
+    ${r.known ? "" : `<div class="dirn"><b>How likely</b>${[r, ...r.others].map(o => `<div class="ev" style="color:var(--ink)">${esc(o.route)} ${rideWhat(o)} <b>${esc(o.id)}</b> ${o.way || (o.plan ? `${esc(o.plan.name.toLowerCase())}bound` : "")} · ${o.p < 0.05 ? "under 5" : Math.min(95, Math.round(o.p * 20) * 5)}%</div>`).join("")}</div>`}
     <div class="sh-big ${ok ? "ok" : "turn"}">${ok ? (r.plan ? (r.streetcar ? `Goes all the way to ${esc(r.last)}` : `Going to ${esc(r.last)}`) : "On no trip") : r.warn[0][1]}</div>
     ${r.warn.slice(1).map(w => `<div class="sh-turn">${w[1]}</div>`).join("")}${r.note ? `<div class="sh-note" style="color:var(--ink)">${r.note}.</div>` : ""}
     ${r.turn ? `<div class="sh-note">Doesn't go on to ${esc(r.turn.usual || "the end of the line")}.</div>` : ""}
     ${r.streets.length ? `<div class="dirn"><b>${r.off || !r.trip || r.note ? "TTC's route from here" : "Still to come"}</b><div class="ev" style="color:var(--ink)">${esc(r.streets.join(" → "))}</div>
       ${stops.length ? `<div class="ev">Next: ${stops.join(" · ")}</div>` : ""}</div>` : ""}
-    <div class="sh-meta" style="margin-top:8px">Matched to your GPS. Kept up to date while this is open.</div>`;
+    <div class="sh-meta" style="margin-top:8px">${r.known ? "Matched to your GPS. Kept up to date while this is open." : "A guess from where you've been so far. The way you go and when you stop rule the others out."}</div>`;
 }
 
 // ---- events ---------------------------------------------------------------
@@ -2773,7 +2812,7 @@ $("#compassBtn").addEventListener("click", e => {
 addEventListener("resize", () => { fitScreen(); render(false); mapDraw(); });
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState !== "visible") { swingAnew(); noTaps(); clearTimeout(lookT); lookT = 0; return watchStop(); } // no GPS, no taps, while you're not looking
-  if (ride && !looking) look();
+  if (ride || Date.now() < lookUntil) lookT = setTimeout(look, 4000); // back for another glance: what it knew still counts, once a few fixes are in
   if (Date.now() - lastPing > 30000) ping(); else if (pinged) watchStart();
 });
 if (ORIENT && !NATIVE) listen();

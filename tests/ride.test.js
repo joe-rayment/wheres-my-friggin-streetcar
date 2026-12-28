@@ -55,8 +55,11 @@ async function aboard({ me, cars, alerts, more, native = true, device }) {
   await fix();
   // lets n seconds pass; → every different thing the strip said, with when
   const run = async n => { const said = []; for (const end = s + n; s < end;) { s++; await p.clock.runFor(1000); await fix(); const x = (await strip()); if (!said.length || said[said.length - 1].x !== x) said.push({ s, x }); } return said; };
+  // the phone away for n seconds: no fixes, nothing asked
+  const away = async n => { const show = on => p.evaluate(on => { Object.defineProperty(document, "visibilityState", { configurable: true, get: () => on ? "visible" : "hidden" }); document.dispatchEvent(new Event("visibilitychange")); if (on && window.railNative) railNative.foreground(); }, on);
+    await show(false); s += n; await p.clock.runFor(n * 1000); await show(true); };
   const felt = () => p.evaluate(() => __t.haptics.filter(h => h.notify).map(h => h.notify));
-  return Object.assign(t, { run, strip, felt, asked, done: async () => { assert.deepEqual(t.errors, [], "page errors"); await t.ctx.close(); } });
+  return Object.assign(t, { run, away, strip, felt, asked, done: async () => { assert.deepEqual(t.errors, [], "page errors"); await t.ctx.close(); } });
 }
 const vehicles = asked => asked.filter(a => /vehicleLocation/.test(a.url));
 const SPADINA = to(WEST, /Spadina Ave At King/), JOHN = to(WEST, /King St West At John/);
@@ -70,9 +73,10 @@ test("on board: standing and walking are left alone; at vehicle speed it names t
   assert.deepEqual((await t.run(78)).map(x => x.x), [""], "on foot"); assert.equal(vehicles(t.asked).length, pings, "nothing more asked of TTC meanwhile");
   const said = await t.run(110);
   assert.match(said[1].x, /^You're on the move Working out what you're on…$/); assert.ok(said[1].s <= 95, `noticed at ${said[1].s} s`);
-  assert.match(said[2].x, /^504 You're on car 4501 → Broadview Station ✓ Goes all the way: King → Queen → Broadview$/); assert.ok(said[2].s <= 155, `known at ${said[2].s} s`);
-  assert.ok(said.every(x => !/450[23]|8300/.test(x.x)), JSON.stringify(said));
-  assert.ok(vehicles(t.asked).filter(a => a.s > said[2].s + 1).every(a => /r=504&/.test(a.url)), "then only its own route is asked for");
+  assert.match(said[2].x, /^504 (Maybe|Probably) car 4501 → Broadview Station /, "first a guess"); assert.ok(said[2].s <= 100, `guessed at ${said[2].s} s`);
+  const sure = said.find(x => /You're on car/.test(x.x)); assert.match(sure.x, /^504 You're on car 4501 → Broadview Station ✓ Goes all the way: King → Queen → Broadview$/); assert.ok(sure.s <= 155, `known at ${sure.s} s`);
+  assert.ok(said.every(x => !/(Maybe|Probably|You're on) (car|replacement bus) (450[23]|8300)/.test(x.x)), JSON.stringify(said));
+  assert.ok(vehicles(t.asked).filter(a => a.s > sure.s + 1).every(a => /r=504&/.test(a.url)), "then only its own route is asked for");
   await t.done();
 });
 
@@ -177,4 +181,45 @@ test("on board: two cars nose to tail are both named; a regular bus is recognize
   t = await aboard({ me: bus.at, cars: [bus, mine], more: url => /routeConfig&a=ttc&r=29&/.test(url) ? { route: { tag: "29", title: "29-Dufferin", stop: north.map((s, i) => ({ tag: "d" + i, title: s.title, lat: String(s.lat), lon: String(s.lon), stopId: String(i) })),
     direction: { tag: "29_1_29A", name: "North", title: "North - 29a Dufferin towards Wilson Station", branch: "29A", useForUI: "true", stop: north.map((s, i) => ({ tag: "d" + i })) } } } : undefined });
   await t.run(170); assert.match(await t.strip(), /^29A You're on bus 3456 → Wilson Station On its route$/); await t.done();
+});
+
+// TTC's reports as they really are: a quarter of them 15 s old by their own time stamp, some 30 s, now and then one that's plain wrong
+const stale = (c, lags) => ({ ...c, at: s => c.at(Math.max(0, s - lags[Math.floor(s / 30) % lags.length])) });
+test("on board: a guess at first, with the next two likeliest; it firms up as you move, though reports come late and one is wrong", async () => {
+  const m0 = to(EAST, /King St West At John/), mine = car("4501", "504_0_504Acon", EAST, m0, { leaves: 40 }), late = stale(mine, [0, 14, 4, 24, 9]);
+  const wrong = { ...late, at: s => s >= 120 && s < 150 ? off(late.at(s), 0, 400) : late.at(s) };
+  const cars = [wrong, car("4502", "504_0_504Acon", EAST, m0 - 90, { leaves: 42, v: 6.5 }), car("4503", "504_1_504Acon", [...EAST].reverse(), 0, { v: 0 }), car("4504", "504_0_504Acon", EAST, m0 + 110, { leaves: 20, v: 6 })];
+  const t = await aboard({ cars, me: mine.at }), start = await t.run(46); start.felt = await t.felt(); start.push(...await t.run(3)); const before = start.felt; assert.match(await t.strip(), /^504 (Maybe|Probably) /); const said = [...start, ...await t.run(69)], guess = said.filter(x => /^504 (Maybe|Probably) /.test(x.x)), sure = said.find(x => /You're on car/.test(x.x));
+  assert.ok(!before.includes("warning") && guess.length && guess[0].s <= 62, JSON.stringify(said));
+  assert.match(sure.x, /You're on car 4501 → Broadview Station/); assert.ok(said.filter(x => x.s >= sure.s).every(x => /You're on car 4501/.test(x.x)), JSON.stringify(said));
+  assert.deepEqual((await t.felt()).slice(before.length), ["success"], "felt once it's sure, not at a guess"); const on = await t.run(80); assert.ok(on.every(x => /You're on car 4501/.test(x.x)), "a wrong report doesn't lose it: " + JSON.stringify(on));
+  await t.done();
+  // opened mid-ride, the first look already has a guess; its card says how likely each is, and never that you're on it
+  const u = await aboard({ cars: [car("4501", "504_0_504Acon", EAST, m0), car("4502", "504_0_504Acon", EAST, m0 - 60, { v: 5.5 }), car("4504", "504_0_504Acon", EAST, m0 + 35, { v: 10.5 })], me: s => along(EAST, m0 + 8 * s) });
+  const first = (await u.run(20)).find(x => /Maybe|Probably/.test(x.x)); assert.ok(first && first.s <= 16, "a guess straight away"); assert.match(first.x, /^504 (Maybe|Probably) car 450\d → Broadview Station Or 450\d, or 450\d$/, "with the next two");
+  await u.page.locator("#ride").tap(); await u.page.clock.runFor(400); const card = await u.page.$eval("#sheet", el => el.innerText.replace(/\s+/g, " "));
+  assert.match(card, /(Maybe|Probably) car 450\d .*How likely 504 car 450\d eastbound · \d+% 504 car 450\d eastbound · (under )?\d+% 504 car 450\d eastbound · (under )?\d+%/i); assert.doesNotMatch(card, /You're on/);
+  await u.run(110); assert.match(await u.strip(), /You're on car 4501/); await u.done();
+});
+
+test("on board: glancing at it for 25 s at a time is enough: a guess at the first glance, and what it saw then still counts at the next", async () => {
+  const m0 = to(EAST, /King St West At John/) - 1500, mine = car("4501", "504_0_504Acon", EAST, m0, { v: 7 }), late = stale(mine, [4, 14, 0, 22, 9]);
+  const t = await aboard({ me: mine.at, cars: [late, car("4502", "504_0_504Acon", EAST, m0 - 250, { v: 7 }), car("4504", "504_0_504Acon", EAST, m0 + 220, { v: 7 })] }), ends = [];
+  for (let i = 0; i < 4; i++) {
+    if (i) { await t.away(60); await t.run(7); assert.ok(await t.page.evaluate(() => Date.now() - near.get("4501").pts.at(-1).t) < 45e3, "it looks again within seconds of coming back"); }
+    await t.run(i ? 18 : 25); ends.push(await t.strip());
+  }
+  assert.ok(ends.every(x => /^504 (Maybe|Probably|You're on) car 4501 /.test(x)), JSON.stringify(ends)); assert.match(ends[2], /You're on car 4501/, JSON.stringify(ends)); await t.done();
+});
+
+test("on board: a car going the other way isn't even a runner-up, though it's right beside you as it passes; a guess is dropped once you've stopped for good", async () => {
+  const m0 = 3000, mine = car("4501", "504_0_504Acon", EAST, m0, { leaves: 10 }), R = [...EAST].reverse(), len = EAST.reduce((m, p, i) => i ? m + dist(EAST[i - 1], p) : 0, 0);
+  const past = car("4503", "504_1_504Acon", R, len - (m0 + 8 * 14) - 8 * 24); // passes you as TTC's 24 s report is taken
+  let t = await aboard({ me: mine.at, cars: [mine, past] }); const said = await t.run(75);
+  assert.ok(said.some(x => /4501/.test(x.x)) && said.filter(x => x.s > 32).every(x => !/4503/.test(x.x)), JSON.stringify(said)); await t.done();
+  // TTC's feed loses the car you may be on, and you stop: the guess goes too
+  t = await aboard({ me: s => mine.at(Math.min(s, 40)), cars: s => s < 30 ? [mine] : [past] });
+  const x = await t.run(260); assert.ok(x.some(y => /(Maybe|Probably) car 4501/.test(y.x)), JSON.stringify(x)); assert.equal(await t.strip(), "");
+  const [same, back] = await t.page.evaluate(() => [90, 270].map(deg => { const t = Date.now(), trace = Array.from({ length: 41 }, (_, i) => ({ lat: 43.65, lon: -79.4 + i * 1e-4, acc: 8, t: t + i * 1000 })); return weigh(trace, [{ ...trace[24], t: t + 30e3, v: 8, deg }]).s; }));
+  assert.ok(same > 1 && back < 0, `one report from where you were: ${same.toFixed(1)} going your way, ${back.toFixed(1)} the other way`); await t.done();
 });
